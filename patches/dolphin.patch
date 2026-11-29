@@ -3847,7 +3847,7 @@ index 98eb651..41e7102 100644
  
    if (loader_type == VertexLoaderType::Software)
 diff --git a/Source/Core/VideoCommon/VertexManagerBase.cpp b/Source/Core/VideoCommon/VertexManagerBase.cpp
-index 2bc6d58..6b2a2af 100644
+index 2bc6d58..dff23eb 100644
 --- a/Source/Core/VideoCommon/VertexManagerBase.cpp
 +++ b/Source/Core/VideoCommon/VertexManagerBase.cpp
 @@ -2,9 +2,16 @@
@@ -4098,7 +4098,7 @@ index 2bc6d58..6b2a2af 100644
 +          std::memcpy(positions[i], vertex + decl.position.offset,
 +                      sizeof(float) * std::min(decl.position.components, 3));
 +          const auto index = decl.posmtx.enable ? vertex[decl.posmtx.offset] :
-+                                                  g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
++                                                  static_cast<u32>(g_main_cp_state.matrix_index_a.PosNormalMtxIdx);
 +          const float* m = matrices[i] = &xfmem.posMatrices[(index & 63) * 4];
 +          const auto& p = positions[i];
 +          center_x += .25f * (raw[0]*(p[0]*m[0]+p[1]*m[1]+p[2]*m[2]+m[3])+raw[1]);
@@ -4166,7 +4166,7 @@ index 2bc6d58..6b2a2af 100644
 +        const u8* v=original.data()+i*decl.stride;
 +        std::memcpy(st[i],v+uv.offset,sizeof(st[i]));
 +        std::memcpy(p[i],v+decl.position.offset,sizeof(float)*std::min(decl.position.components,3));
-+        const u32 index=decl.posmtx.enable?v[decl.posmtx.offset]:g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
++        const u32 index=decl.posmtx.enable?v[decl.posmtx.offset]:static_cast<u32>(g_main_cp_state.matrix_index_a.PosNormalMtxIdx);
 +        matrices[i]=&xfmem.posMatrices[(index&0x3f)*4];const float* m=matrices[i];
 +        xy[i][0]=raw[0]*(p[i][0]*m[0]+p[i][1]*m[1]+p[i][2]*m[2]+m[3])+raw[1];
 +        xy[i][1]=raw[2]*(p[i][0]*m[4]+p[i][1]*m[5]+p[i][2]*m[6]+m[7])+raw[3];
@@ -4236,7 +4236,7 @@ index 2bc6d58..6b2a2af 100644
 +      auto point = [&](u8* v, float* p, const float** m) {
 +        std::fill_n(p,3,0.0f);
 +        std::memcpy(p,v+decl.position.offset,sizeof(float)*std::min(decl.position.components,3));
-+        const u32 index=decl.posmtx.enable?v[decl.posmtx.offset]:g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
++        const u32 index=decl.posmtx.enable?v[decl.posmtx.offset]:static_cast<u32>(g_main_cp_state.matrix_index_a.PosNormalMtxIdx);
 +        *m=&xfmem.posMatrices[(index&0x3f)*4];
 +      };
 +      float left=2,right=-2;
@@ -4340,7 +4340,7 @@ index 2bc6d58..6b2a2af 100644
 +        float p[3]{};
 +        std::memcpy(p,vertex+decl.position.offset,sizeof(float)*std::min(decl.position.components,3));
 +        const u32 index = decl.posmtx.enable ? vertex[decl.posmtx.offset] :
-+                                             g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
++                                             static_cast<u32>(g_main_cp_state.matrix_index_a.PosNormalMtxIdx);
 +        const float* m = &xfmem.posMatrices[(index&0x3f)*4];
 +        const float x = raw[0]*(p[0]*m[0]+p[1]*m[1]+p[2]*m[2]+m[3])+raw[1];
 +        if(TurbulenceViewport::SetClipX(p,m,raw.data(),edge*(2*x+1)))
@@ -4373,7 +4373,7 @@ index 2bc6d58..6b2a2af 100644
 +        std::memcpy(p, vertex + decl.position.offset,
 +                    sizeof(float) * std::min(decl.position.components, 3));
 +        const u32 index = decl.posmtx.enable ? vertex[decl.posmtx.offset] :
-+                                             g_main_cp_state.matrix_index_a.PosNormalMtxIdx;
++                                             static_cast<u32>(g_main_cp_state.matrix_index_a.PosNormalMtxIdx);
 +        const float* m = &xfmem.posMatrices[(index & 0x3f) * 4];
 +        const float clip_x = raw[0] * (p[0]*m[0]+p[1]*m[1]+p[2]*m[2]+m[3]) + raw[1];
 +        const float extended = TurbulenceViewport::ExtendSilverLeft(
