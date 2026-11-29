@@ -29,7 +29,7 @@ cp -R "$dolphin/module-template" "$package/toolchain/module-template"
 cp -R "$dolphin/GXRuntime/include" "$package/toolchain/GXRuntime/include"
 cp -R "$dolphin/GXRuntime/src/core" "$package/toolchain/GXRuntime/src/core"
 cp -R "$dolphin/Source/Core/Core/PowerPC/StaticRecomp" "$package/toolchain/Source/Core/Core/PowerPC/"
-cp ports/windows/setup-game.py ports/windows/README.txt ports/extract-sonic-riders.py \
+cp ports/desktop/setup-game.py ports/windows/README.txt ports/extract-sonic-riders.py \
   config/GCPadNew.ini LICENSE "$package/"
 find "$package" -name .DS_Store -type f -delete
 (

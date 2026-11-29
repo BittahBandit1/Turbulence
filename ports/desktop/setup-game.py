@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""First-run setup for the Windows launcher. All game files stay on this PC."""
+"""First-run setup for the desktop launchers. All game files stay on this PC."""
 import argparse
 import os
 from pathlib import Path
@@ -11,7 +11,8 @@ import tempfile
 
 PACKAGE = Path(__file__).resolve().parent
 GAME_ID = "GXEE8P"
-MODULE = "gGXEE8P_recomp.dll"
+WINDOWS = sys.platform == "win32"
+MODULE = "gGXEE8P_recomp.dll" if WINDOWS else "gGXEE8P_recomp.so"
 
 
 def run(args, **kwargs):
@@ -19,7 +20,7 @@ def run(args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
-def compiler_environment(work):
+def windows_compiler_environment(work):
     installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
     vswhere = installer / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     error = ("Install Visual Studio Build Tools with Desktop development with C++, "
@@ -65,7 +66,7 @@ def compiler_environment(work):
 
 
 def recompile(game, work, env):
-    recompiler = PACKAGE / "dolrecomp.exe"
+    recompiler = PACKAGE / ("dolrecomp.exe" if WINDOWS else "dolrecomp")
     jobs = min(8, os.cpu_count() or 1)
     common = [recompiler, f"-j{jobs}", "--backend=c", "--cpu", "gekko", "--gamecube"]
     run([*common, game / "sys/main.dol", work / "dol"], cwd=work)
@@ -80,13 +81,16 @@ def recompile(game, work, env):
 
     template = PACKAGE / "toolchain/module-template"
     build = work / "b"
-    cmake = shutil.which("cmake.exe", path=env["PATH"])
+    cmake = shutil.which("cmake", path=env["PATH"])
+    if WINDOWS:
+        flags = [f"-DCMAKE_C_COMPILER={shutil.which('clang-cl.exe', path=env['PATH'])}",
+                 f"-DCMAKE_LINKER={shutil.which('lld-link.exe', path=env['PATH'])}",
+                 "-DCMAKE_C_FLAGS=-march=x86-64-v2 -maes -msha -mpclmul",
+                 "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW"]
+    else:
+        flags = [f"-DCMAKE_C_COMPILER={shutil.which('cc', path=env['PATH'])}"]
     run([cmake, "-S", template, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-         f"-DCMAKE_C_COMPILER={shutil.which('clang-cl.exe', path=env['PATH'])}",
-         f"-DCMAKE_LINKER={shutil.which('lld-link.exe', path=env['PATH'])}",
-         "-DCMAKE_C_FLAGS=-march=x86-64-v2 -maes -msha -mpclmul",
-         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
-         f"-DGAME_ID={GAME_ID}", f"-DPython3_EXECUTABLE={sys.executable}",
+         *flags, f"-DGAME_ID={GAME_ID}", f"-DPython3_EXECUTABLE={sys.executable}",
          f"-DGENERATED_DIR={generated}", f"-DREL_GENERATED_DIR={rel_generated}"], env=env)
     run([cmake, "--build", build, "--parallel", str(jobs)], env=env)
     return build / MODULE
@@ -97,11 +101,18 @@ def setup(library, image):
     library.mkdir(parents=True, exist_ok=True)
     package_id = (PACKAGE / "build-id.txt").read_text(encoding="ascii").strip()
     if len(package_id) != 64 or any(c not in "0123456789abcdef" for c in package_id):
-        raise ValueError("Invalid launcher package. Extract a fresh copy of the ZIP.")
+        raise ValueError("Invalid launcher package. Extract a fresh copy of the download.")
 
     with tempfile.TemporaryDirectory(prefix="build-", dir=library) as temp:
         work = Path(temp)
-        env = compiler_environment(work)
+        if WINDOWS:
+            env = windows_compiler_environment(work)
+        else:
+            missing = [tool for tool in ("cc", "cmake", "ninja") if not shutil.which(tool)]
+            if missing:
+                raise ValueError("Install the Linux build tools listed in README.txt. "
+                                 "Missing: " + ", ".join(missing))
+            env = dict(os.environ)
         if not (game / "sys/main.dol").is_file():
             if image is None:
                 raise ValueError("Choose a Sonic Riders USA revision 0 disc image first.")

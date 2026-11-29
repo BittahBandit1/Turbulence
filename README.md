@@ -40,7 +40,7 @@ are kept as patches in `patches/` rather than forks.
 |---|---|
 | macOS (Apple Silicon, Metal) | Primary target; full speed |
 | Windows x64 | Native build (VS 2022 clang-cl) |
-| Linux (Flatpak) | aarch64 and x86_64 |
+| Linux (desktop preview) | aarch64 and x86_64 |
 | Android (ARM64) | APK with touch + controller input |
 | iOS (ARM64) | IPA, requires personal signing |
 
@@ -61,7 +61,14 @@ brew install cmake ninja pkg-config
 
 Xcode command line tools are also required (AppleClang 14.0.3+).
 
-### Linux (Ubuntu/Debian)
+### Linux
+
+For the desktop preview, extract the archive and run `./Turbulence`. The
+launcher imports a Sonic Riders USA revision 0 disc image and compiles it on
+your PC. See [Linux launcher setup](ports/README.md#linux-launcher) for
+runtime and first-build dependencies.
+
+For a source build on Ubuntu or Debian:
 
 ```sh
 sudo apt-get install -y ninja-build build-essential pkg-config cmake \

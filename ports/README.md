@@ -80,6 +80,30 @@ bash scripts/build-windows-launcher.sh  # build/release/Turbulence-Windows-x64-P
 The release ZIP includes the runtime, C recompiler and module sources. The
 launcher builds both game modules from the player's disc, locally.
 
+## Linux launcher
+
+Extract the archive for your architecture and run `./Turbulence`. Choose or
+drop a Sonic Riders USA revision 0 ISO, GCM, or GameCube CISO. The preview
+uses GTK 3 and Vulkan. The first build also needs a C compiler, CMake, and
+Ninja. See [README.txt](linux/README.txt) for the Ubuntu 24.04 dependencies.
+The launcher stores imported files, the compiled game, and saves under
+`$XDG_DATA_HOME/turbulence` or `~/.local/share/turbulence`.
+
+To build the portable archive on Ubuntu 24.04, initialize the submodules,
+run `bash scripts/apply-patches.sh`, then install the build dependencies:
+
+```sh
+sudo apt install gcc-14 g++-14 cmake ninja-build pkg-config git \
+  libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxi-dev \
+  libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev libgl-dev \
+  libudev-dev libsystemd-dev libgtk-3-dev
+CC=gcc-14 CXX=g++-14 bash scripts/build-linux-launcher.sh
+```
+
+The script builds for the Linux host architecture and writes
+`build/release/Turbulence-Linux-<arch>-Preview.tar.gz`. The archive contains
+the launcher, runtime, recompiler, and module sources.
+
 ## Windows developer build and Linux Flatpak
 
 These play folders are cross-built from macOS. Both use LLVM main.dol objects
