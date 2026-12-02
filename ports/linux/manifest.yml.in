@@ -1,75 +1,62 @@
-# Generated per architecture by ports/linux/container-build.sh (@ARCH@).
 id: io.github.bittahbandit1.Turbulence
-runtime: org.freedesktop.Platform
-runtime-version: '25.08'
-sdk: org.freedesktop.Sdk
+# The launcher compiles the player's disc locally and needs SDK tools at run time.
+runtime: org.gnome.Sdk
+runtime-version: '50'
+sdk: org.gnome.Sdk
 command: turbulence
 finish-args:
   - --share=ipc
-  - --socket=x11
+  - --socket=fallback-x11
   - --socket=wayland
   - --socket=pulseaudio
-  - --device=all
-  - --filesystem=home
+  - --device=dri
+  - --device=input
 modules:
-  - name: moderngekko
+  - name: turbulence
     buildsystem: cmake-ninja
     builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DBUILD_TESTING=OFF
-      - -DTURBULENCE_OPTIONS_SOURCE_DIR=/run/build/moderngekko/turbulence-src
-    make-args: [moderngekko-run]
+      - -DUSE_SYSTEM_LIBS=OFF
+      - -DDOLRECOMP_ENABLE_LLVM=OFF
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - -DTURBULENCE_OPTIONS_SOURCE_DIR=/run/build/turbulence/turbulence-src
+    make-args: [moderngekko-run, dolrecomp]
     no-make-install: true
     post-install:
-      - install -Dm755 moderngekko-run /app/bin/moderngekko-run
-      - cp -r Sys /app/bin/Sys
-      - install -Dm755 ../turbulence-linux/turbulence.sh /app/bin/turbulence
-      - install -Dm644 ../turbulence-config/GCPadNew.ini /app/share/turbulence/GCPadNew.ini
+      - /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk'
+      - test -x /usr/bin/cc && test -x /usr/bin/cmake && test -x /usr/bin/ninja
+      - >-
+        bash ../turbulence-package/stage-launcher.sh "$PWD" /app/libexec/turbulence
+        ../vendor/dolphin ../turbulence-package ../turbulence-package/README-flatpak.txt
+        ../turbulence-package/setup-game.py ../turbulence-package/extract-sonic-riders.py
+        ../turbulence-package/GCPadNew.ini ../turbulence-package/LICENSE
+      - mkdir -p /app/bin
+      - ln -s ../libexec/turbulence/Turbulence /app/bin/turbulence
+      - install -Dm644 ../turbulence-package/io.github.bittahbandit1.Turbulence.desktop /app/share/applications/io.github.bittahbandit1.Turbulence.desktop
+      - install -Dm644 ../turbulence-package/io.github.bittahbandit1.Turbulence.svg /app/share/icons/hicolor/scalable/apps/io.github.bittahbandit1.Turbulence.svg
+      - install -Dm644 ../turbulence-package/io.github.bittahbandit1.Turbulence.metainfo.xml /app/share/metainfo/io.github.bittahbandit1.Turbulence.metainfo.xml
     sources:
       - type: dir
-        path: @ROOT@/lib/ModernGekko
+        path: "@ROOT@/lib/ModernGekko"
         skip: [build, .git]
       - type: dir
-        path: @ROOT@/src
+        path: "@ROOT@/src"
         dest: turbulence-src
       - type: dir
-        path: @ROOT@/ports/linux
-        dest: turbulence-linux
-      - type: dir
-        path: @ROOT@/config
-        dest: turbulence-config
-  - name: game-module
-    buildsystem: simple
-    build-commands:
-      - cmake -S mg/module-template -B mb -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAME_ID=GXEE8P
-        -DGENERATED_DIR=$PWD/dol -DREL_GENERATED_DIR=$PWD/rel -DGXRUNTIME_DIR=$PWD/mg/GXRuntime
-        -DCHASSIS_ABI_DIR=$PWD/mg/StaticRecomp
-      - cmake --build mb
-      - install -Dm755 mb/gGXEE8P_recomp.so /app/lib/turbulence/gGXEE8P_recomp.so
-    sources:
-      - type: dir
-        path: @ROOT@/lib/ModernGekko/vendor/dolphin/module-template
-        dest: mg/module-template
-      - type: dir
-        path: @ROOT@/lib/ModernGekko/vendor/dolphin/GXRuntime
-        dest: mg/GXRuntime
-      - type: dir
-        path: @ROOT@/lib/ModernGekko/vendor/dolphin/Source/Core/Core/PowerPC/StaticRecomp
-        dest: mg/StaticRecomp
-      - type: dir
-        path: @ROOT@/build/llvm-linux-@ARCH@/dol/generated
-        dest: dol
-      - type: dir
-        path: @REL@
-        dest: rel
-  - name: desktop-entry
-    buildsystem: simple
-    build-commands:
-      - install -Dm644 io.github.bittahbandit1.Turbulence.desktop /app/share/applications/io.github.bittahbandit1.Turbulence.desktop
-      - install -Dm644 io.github.bittahbandit1.Turbulence.svg /app/share/icons/hicolor/scalable/apps/io.github.bittahbandit1.Turbulence.svg
-    sources:
+        path: "@ROOT@/ports/linux"
+        dest: turbulence-package
+        skip: [__pycache__]
       - type: file
-        path: @ROOT@/ports/linux/io.github.bittahbandit1.Turbulence.desktop
+        path: "@ROOT@/ports/desktop/setup-game.py"
+        dest: turbulence-package
       - type: file
-        path: @ROOT@/ports/linux/io.github.bittahbandit1.Turbulence.svg
+        path: "@ROOT@/ports/extract-sonic-riders.py"
+        dest: turbulence-package
+      - type: file
+        path: "@ROOT@/config/GCPadNew.ini"
+        dest: turbulence-package
+      - type: file
+        path: "@ROOT@/LICENSE"
+        dest: turbulence-package

@@ -998,8 +998,23 @@ index 4a79b90..730c1af 100644
  #include <jni.h>
  #include <string>
  
+diff --git a/Source/Core/Core/PowerPC/JitCommon/JitCache.h b/Source/Core/Core/PowerPC/JitCommon/JitCache.h
+index b064a9f..024665b 100644
+--- a/Source/Core/Core/PowerPC/JitCommon/JitCache.h
++++ b/Source/Core/Core/PowerPC/JitCommon/JitCache.h
+@@ -159,6 +159,10 @@ public:
+   void Clear();
+   void Reset();
+ 
++  // Turbulence: true if any compiled block overlaps the 32-byte line holding
++  // this physical address (the same bitset the JITs use for dcbx).
++  bool HasBlockInLine(u32 physical_address) const { return valid_block.Test(physical_address / 32); }
++
+   // Code Cache
+   u8** GetEntryPoints();
+   JitBlock** GetFastBlockMapFallback();
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
-index e3581cc..5ef89d9 100644
+index e3581cc..be3f443 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 @@ -2,6 +2,8 @@
@@ -1029,7 +1044,18 @@ index e3581cc..5ef89d9 100644
    g_static_recomp_core = this;
    RefreshConfig();
    m_collect_dispatch_samples = std::getenv("STATICRECOMP_DISPATCH_SAMPLES") != nullptr;
-@@ -182,12 +188,18 @@ void StaticRecompCore::Init()
+@@ -157,7 +163,10 @@ void StaticRecompCore::Init()
+     StaticRecompRange range{};
+     if (std::sscanf(fallback_range.c_str(), "%x-%x", &range.start, &range.end) == 2 &&
+         range.start < range.end)
++    {
+       m_forced_fallback_ranges.push_back(range);
++      ++m_dispatch_generation;
++    }
+   }
+   jo.enableBlocklink = false;
+   jo.fastmem = false;
+@@ -182,12 +191,18 @@ void StaticRecompCore::Init()
  
    LoadModule();
    m_idle_pc = Config::Get(Config::MAIN_STATICRECOMP_IDLE_PC);
@@ -1050,7 +1076,7 @@ index e3581cc..5ef89d9 100644
    m_fallback_jit = std::make_unique<Jit64>(m_system);
  #endif
    if (m_fallback_jit)
-@@ -200,6 +212,8 @@ void StaticRecompCore::Init()
+@@ -200,6 +215,8 @@ void StaticRecompCore::Init()
  
  void StaticRecompCore::Shutdown()
  {
@@ -1059,7 +1085,7 @@ index e3581cc..5ef89d9 100644
    g_static_recomp_core = nullptr;
    std::fprintf(stderr,
                 "[staticrecomp] shutdown: native=%llu fallback=%llu native_exc=%llu hook_fb=%llu "
-@@ -229,6 +243,7 @@ void StaticRecompCore::Shutdown()
+@@ -229,6 +246,7 @@ void StaticRecompCore::Shutdown()
    m_lockstep_verifier.reset();
    m_block_cache.Shutdown();
    m_module = nullptr;
@@ -1067,7 +1093,7 @@ index e3581cc..5ef89d9 100644
    if (m_library.IsOpen())
      m_library.Close();
  
-@@ -269,6 +284,7 @@ void StaticRecompCore::LoadModule()
+@@ -269,6 +287,7 @@ void StaticRecompCore::LoadModule()
    const auto reject = [&](const std::string& why) {
      ERROR_LOG_FMT(POWERPC, "StaticRecomp: rejecting module '{}': {}. Interpreter-only.", path, why);
      m_module = nullptr;
@@ -1075,7 +1101,7 @@ index e3581cc..5ef89d9 100644
      if (m_library.IsOpen())
        m_library.Close();
    };
-@@ -303,6 +319,7 @@ void StaticRecompCore::LoadModule()
+@@ -303,9 +322,11 @@ void StaticRecompCore::LoadModule()
      return reject(fmt::format("module game_id '{}' != running game '{}'", desc->game_id, game_id));
  
    m_module = desc;
@@ -1083,7 +1109,11 @@ index e3581cc..5ef89d9 100644
    m_module_active = (desc != nullptr);
    m_has_rel_modules = desc->num_rel_modules != 0;
    m_chunk_state.assign(desc->num_chunk_ranges, CHUNK_UNVERIFIED);
-@@ -327,7 +344,11 @@ void StaticRecompCore::LoadModule()
++  ++m_dispatch_generation;
+   m_chunk_host_call_state.assign(desc->num_chunk_ranges, 0);
+   m_effective_chunk_hashes.assign(desc->chunk_hashes,
+                                   desc->chunk_hashes + desc->num_chunk_ranges);
+@@ -327,11 +348,16 @@ void StaticRecompCore::LoadModule()
      }
    }
    m_active_rel_sections.clear();
@@ -1095,7 +1125,12 @@ index e3581cc..5ef89d9 100644
    m_failed_chunks = 0;
    m_lookup_ram_size = 0;
    m_lookup_exram_size = 0;
-@@ -356,6 +377,7 @@ void StaticRecompCore::ClearCache()
+   m_chunk_lookup_table.clear();
++  ++m_dispatch_generation;
+ 
+   if (m_module_source.host_call_range_contains)
+   {
+@@ -356,6 +382,7 @@ void StaticRecompCore::ClearCache()
    if (!m_module)
      return;
    std::fill(m_chunk_state.begin(), m_chunk_state.end(), u8{CHUNK_UNVERIFIED});
@@ -1104,28 +1139,31 @@ index e3581cc..5ef89d9 100644
    ++m_reverify_events;
  }
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-index d084fea..88bab8c 100644
+index d084fea..df396e6 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,9 @@
  
  #pragma once
  
++#include <array>
 +#include <chrono>
 +
  #include <string>
  #include <unordered_map>
  #include <unordered_set>
-@@ -123,7 +125,7 @@ private:
+@@ -122,8 +125,9 @@ private:
+   };
  
    void OnICacheInvalidate(u32 address, u32 length);
++  bool DataLineHasNoCode(u32 ea) const;
    int ChunkIndexOf(u32 address);
 -  bool IsForcedFallbackAddress(u32 address) const;
 +  bool IsForcedFallbackAddress(u32 address);
    bool ChunkContainsHostCall(u32 index) const;
    void VerifyChunk(u32 index);
    bool ResolveNativeAddress(u32 runtime_address, u32* linked_address, u32* rel_section_index);
-@@ -165,6 +167,7 @@ private:
+@@ -165,6 +169,7 @@ private:
    StaticRecompModuleSource m_module_source;
    const StaticRecompModuleDesc* m_module = nullptr;
    bool m_module_active = false;
@@ -1133,7 +1171,7 @@ index d084fea..88bab8c 100644
    u32 m_host_call_passthrough_pc = 0;
    bool m_host_call_passthrough = false;
    std::unique_ptr<JitBase> m_fallback_jit;
-@@ -191,9 +194,23 @@ private:
+@@ -191,9 +196,23 @@ private:
      u32 size;
    };
    std::vector<ActiveRelSection> m_active_rel_sections;
@@ -1157,7 +1195,22 @@ index d084fea..88bab8c 100644
    u32 m_failed_chunks = 0;    // chunks currently failing verification (real SMC)
    u64 m_verifications = 0;    // chunk hash checks performed
    u64 m_reverify_events = 0;  // invalidations that reset a chunk to Unverified
-@@ -212,6 +229,7 @@ private:
+@@ -209,9 +228,22 @@ private:
+   // last hit short-circuits the chunk binary search on the hot path.
+   mutable u32 m_last_chunk_index = 0;
+ 
++  // Turbulence: positive cache for FastDispatchableAt, consulted only while no
++  // host-call hook is installed (races). Any change that can make a cached
++  // address non-dispatchable bumps m_dispatch_generation.
++  struct DispatchCacheEntry
++  {
++    u32 address = 0;
++    u64 generation = 0;
++  };
++  static constexpr u32 DISPATCH_CACHE_SIZE = 4096;
++  std::array<DispatchCacheEntry, DISPATCH_CACHE_SIZE> m_dispatch_cache{};
++  u64 m_dispatch_generation = 1;
++
    bool m_collect_dispatch_samples = false;
    bool m_has_rel_modules = false;
    u32 m_idle_pc = 0;
@@ -1166,7 +1219,7 @@ index d084fea..88bab8c 100644
  
  extern StaticRecompCore* g_static_recomp_core;
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
-index 7b3d845..a6b723b 100644
+index 7b3d845..6f83a09 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Hooks.cpp
 @@ -3,7 +3,10 @@
@@ -1201,7 +1254,18 @@ index 7b3d845..a6b723b 100644
    return core->m_module_source.host_call &&
           core->m_module_source.host_call(cpu, address, core->m_module_source.host_call_user);
  }
-@@ -166,7 +183,8 @@ void* StaticRecompCore::HookExternalPointer(CPUState* cpu, u32 ea, u32 size)
+@@ -65,7 +82,9 @@ u64 StaticRecompCore::HookExternalRead(CPUState* cpu, u32 ea, u8 size)
+ void StaticRecompCore::HookExternalWrite(CPUState* cpu, u32 ea, u64 value, u8 size)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
+-  ea = core->TranslateRelAddress(ea);
++  // The gather pipe page is never REL memory: skip the REL translation.
++  if ((ea & 0xFFFFF000) != 0xCC008000u)
++    ea = core->TranslateRelAddress(ea);
+   if (ea == 0)
+     std::fprintf(stderr, "[zero-access] write size=%u guest_pc=%08x ppc_pc=%08x lr=%08x\n", size,
+                  cpu->pc, core->m_system.GetPPCState().pc, cpu->lr);
+@@ -166,7 +185,8 @@ void* StaticRecompCore::HookExternalPointer(CPUState* cpu, u32 ea, u32 size)
    auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
    auto& memory = core->m_system.GetMemory();
    if (ea >= LOCKED_CACHE_BASE && size != 0 &&
@@ -1211,6 +1275,54 @@ index 7b3d845..a6b723b 100644
    {
      return memory.GetL1Cache() + (ea - LOCKED_CACHE_BASE);
    }
+@@ -325,9 +345,47 @@ void StaticRecompCore::HookSPRWrite(CPUState* cpu, u16 spr, u32 value, u32 cia)
+     system.GetMMU().DBATUpdated();
+ }
+ 
++// Turbulence: dcbf/dcbst/dcbi on a line with no compiled code (static chunks,
++// active REL sections or fallback-JIT blocks) has nothing to invalidate when
++// the data cache is not emulated. Streaming code flushes vertex and display
++// list buffers line by line every frame; skip the JitInterface round trip.
++// Only the standard BAT mapping (MSR.DR, 0x8/0xC segments) is handled here.
++bool StaticRecompCore::DataLineHasNoCode(u32 ea) const
++{
++  if ((m_guest.msr & 0x10u) == 0)
++    return false;
++  const u32 segment = ea & 0xF0000000u;
++  if (segment != 0x80000000u && segment != 0xC0000000u)
++    return false;
++  const u32 physical = ea & 0x0FFFFFE0u;
++  if (physical >= m_guest.ram_size)
++    return false;
++  const u32 cached = 0x80000000u | physical;
++  // A REL moved away from its linked address is resolved through the slow
++  // path; otherwise the per-word chunk table says exactly which words hold
++  // compiled code (main.dol and REL data/bss lie between code ranges).
++  if (!m_rel_addresses_match && cached + 32u > m_rel_runtime_begin &&
++      cached < m_rel_runtime_end)
++    return false;
++  const u32 first = physical >> 2;
++  if (first + 8u > m_chunk_lookup_table.size())
++    return false;
++  for (u32 word = 0; word < 8u; ++word)
++  {
++    if (m_chunk_lookup_table[first + word] >= 0)
++      return false;
++  }
++  if (m_fallback_jit && m_fallback_jit->GetBlockCache()->HasBlockInLine(physical))
++    return false;
++  return true;
++}
++
+ void StaticRecompCore::HookCacheControl(CPUState* cpu, u8 operation, u32 ea, u32 cia)
+ {
+   auto* core = static_cast<StaticRecompCore*>(cpu->external_user_data);
++  if (operation != PPC_CACHE_ICBI &&
++      !core->m_system.GetPPCState().m_enable_dcache && core->DataLineHasNoCode(ea))
++    return;
+   ea = core->TranslateRelAddress(ea);
+   core->PropagateGuestMSR();
+   auto& ppc = core->m_system.GetPPCState();
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
 index d91ec2d..642a7fb 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
@@ -1382,7 +1494,7 @@ index d91ec2d..642a7fb 100644
  
            // ctx->timebase is refreshed at burst start (SyncIn), and here we
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
-index 491c57e..cef2997 100644
+index 491c57e..0886528 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
 @@ -8,6 +8,8 @@
@@ -1452,7 +1564,7 @@ index 491c57e..cef2997 100644
          break;
        }
      }
-@@ -87,7 +112,20 @@ void StaticRecompCore::RefreshRelSections()
+@@ -87,8 +112,22 @@ void StaticRecompCore::RefreshRelSections()
                                     });
    if (!changed)
      return;
@@ -1471,9 +1583,11 @@ index 491c57e..cef2997 100644
 +    m_rel_linked_end = std::max(m_rel_linked_end, static_cast<u64>(section.linked_start) + section.size);
 +  }
    ++m_rel_mapping_generation;
++  ++m_dispatch_generation;
    for (u32 i = 0; i < m_chunk_rel_sections.size(); ++i)
    {
-@@ -104,6 +142,8 @@ bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_add
+     if (m_chunk_rel_sections[i] < 0)
+@@ -104,6 +143,8 @@ bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_add
                                              u32* rel_section_index)
  {
    const auto resolve_active = [&]() {
@@ -1482,7 +1596,7 @@ index 491c57e..cef2997 100644
      for (u32 i = 0; i < m_active_rel_sections.size(); ++i)
      {
        const ActiveRelSection& section = m_active_rel_sections[i];
-@@ -132,12 +172,20 @@ bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_add
+@@ -132,12 +173,20 @@ bool StaticRecompCore::ResolveNativeAddress(u32 runtime_address, u32* linked_add
        return true;
      }
    }
@@ -1505,7 +1619,19 @@ index 491c57e..cef2997 100644
    for (const ActiveRelSection& section : m_active_rel_sections)
    {
      if (linked_address >= section.linked_start &&
-@@ -188,11 +236,11 @@ void StaticRecompCore::InitLookupTable(u32 ram_size, u32 exram_size)
+@@ -178,21 +227,23 @@ void StaticRecompCore::InitLookupTable(u32 ram_size, u32 exram_size)
+   if (!m_module)
+   {
+     m_chunk_lookup_table.clear();
++    ++m_dispatch_generation;
+     return;
+   }
+ 
+   u32 total_instructions = (ram_size + exram_size) >> 2;
+   m_chunk_lookup_table.assign(total_instructions, -1);
++  ++m_dispatch_generation;
+ 
+   for (u32 i = 0; i < m_module->num_chunk_ranges; ++i)
    {
      const auto& chunk = m_module->chunk_ranges[i];
      int start_idx = GetAddressLookupIndex(chunk.start);
@@ -1520,7 +1646,29 @@ index 491c57e..cef2997 100644
        {
          m_chunk_lookup_table[idx] = static_cast<int>(i);
        }
-@@ -235,8 +283,16 @@ bool StaticRecompCore::DispatchableAt(u32 address)
+@@ -217,10 +268,20 @@ int StaticRecompCore::ChunkIndexOf(u32 address)
+ 
+ bool StaticRecompCore::FastDispatchableAt(u32 address)
+ {
++  const bool cacheable = m_guest.host_call == nullptr && m_module_active;
++  DispatchCacheEntry& entry = m_dispatch_cache[(address >> 2) & (DISPATCH_CACHE_SIZE - 1)];
++  if (cacheable && entry.address == address && entry.generation == m_dispatch_generation)
++    return true;
+   if (IsForcedFallbackAddress(address))
+     return false;
+   const int index = ChunkIndexOf(address);
+-  return index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED;
++  const bool dispatchable = index >= 0 && m_chunk_state[index] == CHUNK_VERIFIED;
++  if (dispatchable && cacheable)
++  {
++    entry.address = address;
++    entry.generation = m_dispatch_generation;
++  }
++  return dispatchable;
+ }
+ 
+ bool StaticRecompCore::DispatchableAt(u32 address)
+@@ -235,8 +296,16 @@ bool StaticRecompCore::DispatchableAt(u32 address)
    return m_chunk_state[index] == CHUNK_VERIFIED;
  }
  
@@ -1538,7 +1686,7 @@ index 491c57e..cef2997 100644
    for (const StaticRecompRange& range : m_forced_fallback_ranges)
    {
      if (address >= range.start && address < range.end)
-@@ -247,7 +303,7 @@ bool StaticRecompCore::IsForcedFallbackAddress(u32 address) const
+@@ -247,7 +316,7 @@ bool StaticRecompCore::IsForcedFallbackAddress(u32 address) const
  
  bool StaticRecompCore::ChunkContainsHostCall(u32 index) const
  {
@@ -1547,7 +1695,7 @@ index 491c57e..cef2997 100644
      return false;
  
    u8& state = m_chunk_host_call_state[index];
-@@ -255,13 +311,14 @@ bool StaticRecompCore::ChunkContainsHostCall(u32 index) const
+@@ -255,13 +324,14 @@ bool StaticRecompCore::ChunkContainsHostCall(u32 index) const
      return state == 2;
  
    const auto& chunk = m_module->chunk_ranges[index];
@@ -1565,7 +1713,7 @@ index 491c57e..cef2997 100644
    {
      for (u32 address = chunk.start; address < chunk.end; address += 4)
      {
-@@ -334,16 +391,64 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+@@ -334,16 +404,65 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
  {
    if (m_fallback_jit)
    {
@@ -1603,6 +1751,7 @@ index 491c57e..cef2997 100644
 +      --m_failed_chunks;
 +    state = CHUNK_UNVERIFIED;
 +    ++m_reverify_events;
++    ++m_dispatch_generation;
 +  };
 +
 +  // These ranges are disjoint and indexed by instruction address. For a cache
@@ -1632,7 +1781,7 @@ index 491c57e..cef2997 100644
    // Binary search to find the first chunk index that could possibly overlap (chunk.end > address)
    u32 lo = 0;
    u32 hi = m_module->num_chunk_ranges;
-@@ -362,12 +467,6 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+@@ -362,12 +481,6 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
      if (chunk.start > last)
        break;
  
@@ -2739,10 +2888,10 @@ index e9a1d54..52574fb 100644
  #else
  #define ATTR_TARGET
 diff --git a/Source/Core/VideoCommon/CommandProcessor.cpp b/Source/Core/VideoCommon/CommandProcessor.cpp
-index 1dbf466..cecf13f 100644
+index 1dbf466..e89456f 100644
 --- a/Source/Core/VideoCommon/CommandProcessor.cpp
 +++ b/Source/Core/VideoCommon/CommandProcessor.cpp
-@@ -441,54 +441,25 @@ bool CommandProcessorManager::IsInterruptWaiting() const
+@@ -441,54 +441,29 @@ bool CommandProcessorManager::IsInterruptWaiting() const
  
  void CommandProcessorManager::SetCPStatusFromGPU()
  {
@@ -2794,24 +2943,136 @@ index 1dbf466..cecf13f 100644
 -  m_fifo.bFF_LoWatermark.store(
 -      (m_fifo.CPReadWriteDistance.load(std::memory_order_relaxed) < m_fifo.CPLoWatermark),
 -      std::memory_order_relaxed);
-+  const auto distance = m_fifo.CPReadWriteDistance.load(std::memory_order_relaxed);
-+  const bool high_watermark = distance > m_fifo.CPHiWatermark;
-+  const bool low_watermark = distance < m_fifo.CPLoWatermark;
-+  m_fifo.bFF_HiWatermark.store(high_watermark, std::memory_order_relaxed);
-+  m_fifo.bFF_LoWatermark.store(low_watermark, std::memory_order_relaxed);
- 
+-
 -  bool bpInt = m_fifo.bFF_Breakpoint.load(std::memory_order_relaxed) &&
 -               m_fifo.bFF_BPInt.load(std::memory_order_relaxed);
 -  bool ovfInt = m_fifo.bFF_HiWatermark.load(std::memory_order_relaxed) &&
 -                m_fifo.bFF_HiWatermarkInt.load(std::memory_order_relaxed);
 -  bool undfInt = m_fifo.bFF_LoWatermark.load(std::memory_order_relaxed) &&
 -                 m_fifo.bFF_LoWatermarkInt.load(std::memory_order_relaxed);
++  const auto distance = m_fifo.CPReadWriteDistance.load(std::memory_order_relaxed);
++  const bool high_watermark = distance > m_fifo.CPHiWatermark;
++  const bool low_watermark = distance < m_fifo.CPLoWatermark;
++  // The render thread updates status on every FIFO burst. Avoid taking
++  // ownership of the shared cache line while both watermark bits are stable.
++  if (high_watermark != m_fifo.bFF_HiWatermark.load(std::memory_order_relaxed))
++    m_fifo.bFF_HiWatermark.store(high_watermark, std::memory_order_relaxed);
++  if (low_watermark != m_fifo.bFF_LoWatermark.load(std::memory_order_relaxed))
++    m_fifo.bFF_LoWatermark.store(low_watermark, std::memory_order_relaxed);
++
 +  const bool bpInt = breakpoint && m_fifo.bFF_BPInt.load(std::memory_order_relaxed);
 +  const bool ovfInt = high_watermark && m_fifo.bFF_HiWatermarkInt.load(std::memory_order_relaxed);
 +  const bool undfInt = low_watermark && m_fifo.bFF_LoWatermarkInt.load(std::memory_order_relaxed);
  
    bool interrupt = (bpInt || ovfInt || undfInt) && m_cp_ctrl_reg.GPReadEnable;
  
+diff --git a/Source/Core/VideoCommon/FramebufferManager.cpp b/Source/Core/VideoCommon/FramebufferManager.cpp
+index 6277598..67473f3 100644
+--- a/Source/Core/VideoCommon/FramebufferManager.cpp
++++ b/Source/Core/VideoCommon/FramebufferManager.cpp
+@@ -485,7 +485,7 @@ u32 FramebufferManager::PeekEFBColor(u32 x, u32 y)
+   if (!IsEFBCacheTilePresent(false, x, y, &tile_index))
+     PopulateEFBCache(false, tile_index);
+ 
+-  m_efb_color_cache.tiles[tile_index].frame_access_mask |= 1;
++  RecordPeekAccess(m_efb_color_cache, tile_index);
+ 
+   if (m_efb_color_cache.needs_flush)
+   {
+@@ -508,7 +508,7 @@ float FramebufferManager::PeekEFBDepth(u32 x, u32 y)
+   if (!IsEFBCacheTilePresent(true, x, y, &tile_index))
+     PopulateEFBCache(true, tile_index);
+ 
+-  m_efb_depth_cache.tiles[tile_index].frame_access_mask |= 1;
++  RecordPeekAccess(m_efb_depth_cache, tile_index);
+ 
+   if (m_efb_depth_cache.needs_flush)
+   {
+@@ -533,16 +533,23 @@ void FramebufferManager::SetEFBCacheTileSize(u32 size)
+     PanicAlertFmt("Failed to create EFB readback framebuffers");
+ }
+ 
+-void FramebufferManager::RefreshPeekCache()
++void FramebufferManager::RecordPeekAccess(EFBCacheData& cache, u32 tile_index)
+ {
+-  if (!m_efb_color_cache.needs_refresh && !m_efb_depth_cache.needs_refresh)
++  // Keep the shared list in tile order so colour and depth refreshes retain
++  // their submission order. A tile stays listed while either history is live.
++  if ((m_efb_color_cache.tiles[tile_index].frame_access_mask |
++       m_efb_depth_cache.tiles[tile_index].frame_access_mask) == 0)
+   {
+-    // The cache has already been refreshed.
+-    return;
++    m_recent_peek_tiles.insert(std::ranges::lower_bound(m_recent_peek_tiles, tile_index),
++                               tile_index);
+   }
++  cache.tiles[tile_index].frame_access_mask |= 1;
++}
+ 
++void FramebufferManager::RefreshInvalidatedPeekTiles()
++{
+   bool flush_command_buffer = false;
+-  for (u32 i = 0; i < m_efb_color_cache.tiles.size(); i++)
++  for (const u32 i : m_recent_peek_tiles)
+   {
+     if (m_efb_color_cache.tiles[i].frame_access_mask != 0 && !m_efb_color_cache.tiles[i].present)
+     {
+@@ -612,11 +619,13 @@ void FramebufferManager::FlagPeekCacheAsOutOfDate()
+ 
+ void FramebufferManager::EndOfFrame()
+ {
+-  for (u32 i = 0; i < m_efb_color_cache.tiles.size(); i++)
+-  {
+-    m_efb_color_cache.tiles[i].frame_access_mask <<= 1;
+-    m_efb_depth_cache.tiles[i].frame_access_mask <<= 1;
+-  }
++  std::erase_if(m_recent_peek_tiles, [&](const u32 index) {
++    auto& color_history = m_efb_color_cache.tiles[index].frame_access_mask;
++    auto& depth_history = m_efb_depth_cache.tiles[index].frame_access_mask;
++    color_history <<= 1;
++    depth_history <<= 1;
++    return (color_history | depth_history) == 0;
++  });
+ }
+ 
+ bool FramebufferManager::CompileReadbackPipelines()
+@@ -762,6 +771,8 @@ bool FramebufferManager::CreateReadbackFramebuffer()
+     m_efb_cache_tile_row_stride = 1;
+   }
+ 
++  m_recent_peek_tiles.clear();
++  m_recent_peek_tiles.reserve(total_tiles);
+   m_efb_color_cache.tiles.resize(total_tiles);
+   std::ranges::fill(m_efb_color_cache.tiles, EFBCacheTile{false, 0});
+   m_efb_depth_cache.tiles.resize(total_tiles);
+diff --git a/Source/Core/VideoCommon/FramebufferManager.h b/Source/Core/VideoCommon/FramebufferManager.h
+index 9f10918..c59db6b 100644
+--- a/Source/Core/VideoCommon/FramebufferManager.h
++++ b/Source/Core/VideoCommon/FramebufferManager.h
+@@ -119,7 +119,11 @@ public:
+   float PeekEFBDepth(u32 x, u32 y);
+   void SetEFBCacheTileSize(u32 size);
+   void InvalidatePeekCache(bool forced = true);
+-  void RefreshPeekCache();
++  void RefreshPeekCache()
++  {
++    if (m_efb_color_cache.needs_refresh || m_efb_depth_cache.needs_refresh)
++      RefreshInvalidatedPeekTiles();
++  }
+   void FlagPeekCacheAsOutOfDate();
+   void EndOfFrame();
+ 
+@@ -178,6 +182,10 @@ protected:
+   bool CompilePokePipelines();
+   void DestroyPokePipelines();
+ 
++  void RecordPeekAccess(EFBCacheData& cache, u32 tile_index);
++  void RefreshInvalidatedPeekTiles();
++  std::vector<u32> m_recent_peek_tiles;
++
+   bool IsUsingTiledEFBCache() const;
+   bool IsEFBCacheTilePresent(bool depth, u32 x, u32 y, u32* tile_index) const;
+   MathUtil::Rectangle<int> GetEFBCacheTileRect(u32 tile_index) const;
 diff --git a/Source/Core/VideoCommon/OnScreenUI.cpp b/Source/Core/VideoCommon/OnScreenUI.cpp
 index 451109b..cd89b2c 100644
 --- a/Source/Core/VideoCommon/OnScreenUI.cpp

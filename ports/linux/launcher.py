@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GTK entry point for the portable Linux package."""
+"""GTK entry point for Turbulence on Linux."""
 import fcntl
 import os
 from pathlib import Path
@@ -112,6 +112,9 @@ class Launcher(Gtk.Window):
         if image.suffix.lower() not in IMAGES:
             self.refresh("Choose an ISO, GCM or GameCube CISO image.")
             return
+        if not image.is_file():
+            self.refresh("Use Choose Disc to grant Turbulence access to your disc image.")
+            return
         self.image = image
         self.start()
 
@@ -128,7 +131,7 @@ class Launcher(Gtk.Window):
             args = [PACKAGE / "moderngekko-run", "--game", self.game, "--module", self.module,
                     "--user-dir", DATA / "user"]
             status = "Game running."
-            if os.environ.get("XDG_SESSION_TYPE") == "wayland" and os.environ.get("WAYLAND_DISPLAY"):
+            if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_SESSION_TYPE") != "x11":
                 args.append("--wayland")
         try:
             with self.log.open("wb") as log:

@@ -110,8 +110,10 @@ def setup(library, image):
         else:
             missing = [tool for tool in ("cc", "cmake", "ninja") if not shutil.which(tool)]
             if missing:
-                raise ValueError("Install the Linux build tools listed in README.txt. "
-                                 "Missing: " + ", ".join(missing))
+                help_text = ("Reinstall the Flatpak and its runtime through your software center."
+                             if Path("/.flatpak-info").is_file()
+                             else "Install the Linux build tools listed in README.txt.")
+                raise ValueError(help_text + " Missing tools: " + ", ".join(missing))
             env = dict(os.environ)
         if not (game / "sys/main.dol").is_file():
             if image is None:

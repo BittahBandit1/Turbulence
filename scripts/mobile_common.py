@@ -32,7 +32,24 @@ def generated_sources(root, generated=None, rel_generated=None):
                      '--generated and --rel-generated pointing to matching main.dol and REL output.')
 
 
-def llvm_main(root, c_generated, triple, name):
+def _game_semantics():
+    """Android uses DolRecomp's game semantics (plain host floating point,
+    no FPRF/NaN-payload/reservation bookkeeping) unless TURBULENCE_EXACT_FP=1."""
+    return os.environ.get('TURBULENCE_EXACT_FP', '0') in ('', '0')
+
+
+def _state_in_memory():
+    """Non-native guest state stays in CPUState and is read where used, instead
+    of every live register being loaded at chunk entry (Moto Edge 2024 race:
+    ~98% -> ~99.9% speed). TURBULENCE_STATE_IN_MEMORY=0 restores the old way."""
+    return os.environ.get('TURBULENCE_STATE_IN_MEMORY', '1') not in ('', '0')
+
+
+def _extra_flags(android_functions):
+    return ['--state-in-memory'] if android_functions and _state_in_memory() else []
+
+
+def llvm_main(root, c_generated, triple, name, peer_rel=None):
     """LLVM-backend objects for the C output's main.dol, for one target triple
     (e.g. aarch64-unknown-linux-android26, arm64-apple-ios15.0). Generated
     into build/llvm-<name>/ on first use; the separately supplied REL output
@@ -52,6 +69,12 @@ def llvm_main(root, c_generated, triple, name):
     # A changed compiler must not silently reuse objects from an older emitter.
     compiler_key = sha256(dolrecomp.read_bytes()).hexdigest()[:12] if android_functions else ''
     cache_name = f'{name}-functions-v2-{compiler_key}' if android_functions else name
+    if android_functions and _game_semantics():
+        cache_name += '-game'
+    if android_functions and peer_rel:
+        cache_name += '-xmod'
+    if android_functions and _state_in_memory():
+        cache_name += '-sim'
     generated = root/f'build/llvm-{cache_name}/dol/generated'
     complete = generated/'.generation-complete'
     if not (generated/'generated.h').is_file() or (android_functions and not complete.is_file()):
@@ -60,17 +83,32 @@ def llvm_main(root, c_generated, triple, name):
         generated.parent.mkdir(parents=True, exist_ok=True)
         generation_env = dict(os.environ, DOLRECOMP_LLVM_TARGET=triple)
         if android_functions:
-            generation_env.update(DOLRECOMP_LLVM_FUNCTION_CHUNKS='1',
+            generation_env.update(DOLRECOMP_LLVM_GAME_SEMANTICS='1' if _game_semantics() else '0',
+                                  DOLRECOMP_LLVM_FUNCTION_CHUNKS='1',
                                   DOLRECOMP_LLVM_FUNCTION_CHUNK_MAX='4096',
                                   DOLRECOMP_LLVM_CHUNK_INSTRUCTIONS='128',
                                   DOLRECOMP_LLVM_CACHE=str(generated.parent.parent/'object-cache'))
+            if peer_rel:
+                # Analyze the REL alongside main.dol so REL->DOL calls can be
+                # direct native calls (llvm_rel must get peer_dol to match).
+                generation_env.update(DOLRECOMP_LLVM_PEER=str(peer_rel),
+                                      DOLRECOMP_LLVM_PEER_REL_BASE='0x803FBD00',
+                                      DOLRECOMP_REL_BSS='0x805FB080')
         subprocess.run([str(dolrecomp), '-j', str(os.cpu_count() or 4), '--backend=llvm', '--targets', 'aarch64',
-                        '--cpu', 'gekko', '--gamecube', str(Path(c_generated)/'main.dol'), str(generated.parent)],
+                        '--cpu', 'gekko', '--gamecube', *_extra_flags(android_functions),
+                        str(Path(c_generated)/'main.dol'), str(generated.parent)],
                        cwd=root, check=True, env=generation_env)
     shutil.copy2(Path(c_generated)/'main.dol', generated/'main.dol')
     if android_functions:
         complete.touch()
     return generated
+
+
+def find_rel_file(root):
+    """files/_Main.rel from the extracted disc, or None."""
+    for rel in sorted((Path(root) / 'extracted').glob('*/files/_Main.rel')):
+        return rel.resolve()
+    return None
 
 
 def _find_rel_source(root, c_rel_generated):
@@ -85,7 +123,7 @@ def _find_rel_source(root, c_rel_generated):
     raise ValueError('Cannot find files/_Main.rel (or a rel_image.bin fallback).')
 
 
-def llvm_rel(root, c_rel_generated, triple, name):
+def llvm_rel(root, c_rel_generated, triple, name, peer_dol=None):
     """LLVM-backend objects for the C output's _Main.rel, for one target triple
     (e.g. aarch64-unknown-linux-android26, arm64-apple-ios15.0). Generated into
     build/llvm-<name>-rel/ on first use. Mirrors llvm_main(), plus the REL's
@@ -103,6 +141,12 @@ def llvm_rel(root, c_rel_generated, triple, name):
         raise SystemExit(missing_compiler)
     compiler_key = sha256(dolrecomp.read_bytes()).hexdigest()[:12] if android_functions else ''
     cache_name = f'{name}-rel-functions-v2-{compiler_key}' if android_functions else f'{name}-rel'
+    if android_functions and _game_semantics():
+        cache_name += '-game'
+    if android_functions and peer_dol:
+        cache_name += '-xmod'
+    if android_functions and _state_in_memory():
+        cache_name += '-sim'
     generated = root / f'build/llvm-{cache_name}/rel/generated'
     complete = generated / '.generation-complete'
     if not (generated / 'generated.h').is_file() or (android_functions and not complete.is_file()):
@@ -112,13 +156,16 @@ def llvm_rel(root, c_rel_generated, triple, name):
                    DOLRECOMP_LLVM_TARGET=triple,
                    DOLRECOMP_REL_BSS='0x805FB080')
         if android_functions:
-            env.update(DOLRECOMP_LLVM_FUNCTION_CHUNKS='1',
+            env.update(DOLRECOMP_LLVM_GAME_SEMANTICS='1' if _game_semantics() else '0',
+                       DOLRECOMP_LLVM_FUNCTION_CHUNKS='1',
                        DOLRECOMP_LLVM_FUNCTION_CHUNK_MAX='4096',
                        DOLRECOMP_LLVM_CHUNK_INSTRUCTIONS='128',
                        DOLRECOMP_LLVM_CACHE=str(generated.parent.parent / 'object-cache'))
+            if peer_dol:
+                env.update(DOLRECOMP_LLVM_PEER=str(peer_dol))
         subprocess.run([str(dolrecomp), '-j', str(os.cpu_count() or 4),
                         '--backend=llvm', '--targets', 'aarch64', '--cpu', 'gekko',
-                        '--gamecube', '--rel-base', '0x803FBD00',
+                        '--gamecube', *_extra_flags(android_functions), '--rel-base', '0x803FBD00',
                         str(rel_source), str(generated.parent)],
                        cwd=root, check=True, env=env)
     shutil.copy2(c_rel_generated / 'rel_image.bin', generated / 'rel_image.bin')

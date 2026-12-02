@@ -18,7 +18,16 @@ build first. The scripts find matching outputs in build/modules/GXEE8P, or
 accept explicit --generated and --rel-generated directories. From a fresh
 checkout, initialize the submodules and run scripts/apply-patches.sh first.
 
-Android requires JDK, SDK platform/build tools 35, and NDK 27.3.13750724:
+Android requires JDK, SDK platform/build tools 35, and NDK 27.3.13750724.
+The distributable APK contains no game code and recompiles the player's disc
+on the device (see [docs/ANDROID-BUILDER.md](../docs/ANDROID-BUILDER.md)):
+
+```sh
+python3 scripts/android.py --builder --sdk "$ANDROID_HOME"
+```
+
+Without `--builder` the script makes a personal developer APK with this Mac's
+generated module linked in (never distribute it):
 
 ```sh
 python3 scripts/android.py --sdk "$ANDROID_HOME"
@@ -82,55 +91,49 @@ launcher builds both game modules from the player's disc, locally.
 
 ## Linux launcher
 
-Extract the archive for your architecture and run `./Turbulence`. Choose or
-drop a Sonic Riders USA revision 0 ISO, GCM, or GameCube CISO. The preview
-uses GTK 3 and Vulkan. The first build also needs a C compiler, CMake, and
-Ninja. See [README.txt](linux/README.txt) for the Ubuntu 24.04 dependencies.
-The launcher stores imported files, the compiled game, and saves under
-`$XDG_DATA_HOME/turbulence` or `~/.local/share/turbulence`.
+Download `Turbulence-Linux-<arch>-Preview.flatpak` for your architecture,
+open it in a Flatpak-capable software center such as Discover or GNOME
+Software, and select Install. Open Turbulence from your applications menu and
+use **Choose Disc** to select a Sonic Riders USA revision 0 ISO, GCM, or
+GameCube CISO. The first build runs in the sandbox using the compiler,
+CMake, and Ninja supplied by the runtime.
 
-To build the portable archive on Ubuntu 24.04, initialize the submodules,
-run `bash scripts/apply-patches.sh`, then install the build dependencies:
+The launcher stores the import, compiled game, and saves under
+`~/.var/app/io.github.bittahbandit1.Turbulence/data/turbulence`. The graphics
+stack comes from Flatpak and the host GPU driver.
 
-```sh
-sudo apt install gcc-14 g++-14 cmake ninja-build pkg-config git \
-  libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxi-dev \
-  libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev libgl-dev \
-  libudev-dev libsystemd-dev libgtk-3-dev
-CC=gcc-14 CXX=g++-14 bash scripts/build-linux-launcher.sh
-```
-
-The script builds for the Linux host architecture and writes
-`build/release/Turbulence-Linux-<arch>-Preview.tar.gz`. The archive contains
-the launcher, runtime, recompiler, and module sources.
-
-## Windows developer build and Linux Flatpak
-
-These play folders are cross-built from macOS. Both use LLVM main.dol objects
-(x86-64-v2 with a runtime-selected x86-64-v3 copy on x86_64) and the C REL.
+To create the installer from source, initialize the submodules and apply
+the vendor patches with `bash scripts/apply-patches.sh`. Build on native Linux
+with Flatpak 1.15.6 or later and Flatpak Builder, or on a machine with a
+running Docker engine. Cross-architecture Docker builds need binary
+translation configured in Docker's Linux VM. On Apple Silicon, enable
+Rosetta for x86_64 builds.
 
 ```sh
-# Windows: needs Homebrew llvm@20 + lld and the MSVC CRT/SDK from xwin in ~/.xwin
-#   (xwin --accept-license splat --output ~/.xwin)
-bash scripts/windows.sh          # local Windows test folder with a prebuilt game module
-# Linux: needs Docker (Colima with --vz-rosetta for x86_64 on Apple Silicon)
-bash scripts/flatpak.sh aarch64  # -> build/release/Turbulence-linux-aarch64.flatpak
-bash scripts/flatpak.sh x86_64   # -> build/release/Turbulence-linux-x86_64.flatpak
+bash scripts/build-linux-launcher.sh aarch64
+bash scripts/build-linux-launcher.sh x86_64
 ```
 
-The LLVM objects come from
+The bundles go into `build/release/`. Packaging requires no disc image. To
+build a native archive instead, pass `--portable` on Linux. The native archive
+uses host dependencies listed in [README.txt](linux/README.txt).
+
+## Windows developer build
+
+```sh
+# Requires Homebrew llvm@20 + lld and the MSVC CRT/SDK from xwin in ~/.xwin.
+bash scripts/windows.sh
+```
+
+The local Windows test folder uses LLVM main.dol objects with x86-64-v2 and
+a runtime-selected x86-64-v3 copy, plus the C REL. Build the LLVM objects with
 `lib/DolRecomp/build-llvm/dolrecomp --backend=llvm --cpu gekko --targets <list>`
-with `DOLRECOMP_LLVM_TARGET` set to `x86_64-pc-windows-msvc`,
-`x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`, written to
-build/llvm-<windows-x86_64|linux-x86_64|linux-aarch64>/dol/generated.
+and `DOLRECOMP_LLVM_TARGET=x86_64-pc-windows-msvc` into
+`build/llvm-windows-x86_64/dol/generated`.
 
-For the Windows developer build, unzip and put the extracted Sonic Riders USA folder (with sys\main.dol)
-in `game` next to Turbulence.bat, and run Turbulence.bat. Settings go in `user`.
-
-Linux: `flatpak install --user Turbulence-linux-<arch>.flatpak` (pulls the
-freedesktop 25.08 runtime from Flathub), put the extracted game in
-~/Turbulence/game (or set TURBULENCE_GAME), then
-`flatpak run io.github.bittahbandit1.Turbulence`.
+Unzip the developer build and put the extracted Sonic Riders USA folder
+(with `sys\main.dol`) in `game` next to Turbulence.bat. Run Turbulence.bat.
+Settings go in `user`.
 
 ## Verification
 

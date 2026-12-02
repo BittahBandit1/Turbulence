@@ -1,8 +1,35 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index d65d556..96a6eb5 100644
+index d65d556..cc652d4 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -116,6 +116,7 @@ if(DOLRECOMP_ENABLE_LLVM)
+@@ -11,9 +11,23 @@ if(DOLRECOMP_ENABLE_LLVM)
+     enable_language(CXX)
+     set(CMAKE_CXX_STANDARD 17)
+     set(CMAKE_CXX_STANDARD_REQUIRED ON)
+-    find_package(LLVM CONFIG REQUIRED)
+-    if(LLVM_PACKAGE_VERSION VERSION_LESS 19 OR LLVM_PACKAGE_VERSION VERSION_GREATER_EQUAL 21)
+-        message(FATAL_ERROR "DolRecomp LLVM backend requires LLVM 19 or 20 (found ${LLVM_PACKAGE_VERSION})")
++    # Android builder: a prebuilt shared libLLVM plus headers (Termux's LLVM
++    # package ships no usable CMake exports for cross builds).
++    set(DOLRECOMP_LLVM_SHARED_LIBRARY "" CACHE FILEPATH "Prebuilt libLLVM shared library (skips find_package)")
++    set(DOLRECOMP_LLVM_INCLUDE_DIR "" CACHE PATH "Headers for DOLRECOMP_LLVM_SHARED_LIBRARY")
++    if(DOLRECOMP_LLVM_SHARED_LIBRARY)
++        file(STRINGS "${DOLRECOMP_LLVM_INCLUDE_DIR}/llvm/Config/llvm-config.h" _dolrecomp_llvm_version
++             REGEX "#define LLVM_VERSION_STRING")
++        string(REGEX REPLACE ".*\"([0-9.]+).*\".*" "\\1" LLVM_PACKAGE_VERSION "${_dolrecomp_llvm_version}")
++        set(LLVM_INCLUDE_DIRS "${DOLRECOMP_LLVM_INCLUDE_DIR}")
++        set(LLVM_DEFINITIONS -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS)
++        set(LLVM_TARGETS_TO_BUILD AArch64)
++        message(STATUS "DolRecomp: prebuilt LLVM ${LLVM_PACKAGE_VERSION} at ${DOLRECOMP_LLVM_SHARED_LIBRARY}")
++    else()
++        find_package(LLVM CONFIG REQUIRED)
++    endif()
++    if(LLVM_PACKAGE_VERSION VERSION_LESS 19 OR LLVM_PACKAGE_VERSION VERSION_GREATER_EQUAL 22)
++        message(FATAL_ERROR "DolRecomp LLVM backend requires LLVM 19 to 21 (found ${LLVM_PACKAGE_VERSION})")
+     endif()
+ endif()
+ 
+@@ -116,6 +130,7 @@ if(DOLRECOMP_ENABLE_LLVM)
          src/backend/llvm/instructions.cpp
          src/backend/llvm/runtime.cpp
          src/backend/llvm/floating_point.cpp
@@ -10,7 +37,18 @@ index d65d556..96a6eb5 100644
          src/backend/llvm/fp_fixups.cpp
          src/backend/llvm/fpr_state.cpp
          src/backend/llvm/paired_single.cpp
-@@ -225,6 +226,9 @@ file(GLOB DOLRECOMP_CODEGEN_SOURCES CONFIGURE_DEPENDS
+@@ -162,7 +177,9 @@ if(DOLRECOMP_ENABLE_LLVM)
+             "DolRecomp's LLVM backend needs the X86 or AArch64 target; this LLVM has: ${LLVM_TARGETS_TO_BUILD}")
+     endif()
+ 
+-    if(TARGET LLVM)
++    if(DOLRECOMP_LLVM_SHARED_LIBRARY)
++        target_link_libraries(dr_llvm PRIVATE "${DOLRECOMP_LLVM_SHARED_LIBRARY}")
++    elseif(TARGET LLVM)
+         target_link_libraries(dr_llvm PRIVATE LLVM)
+     elseif(MINGW)
+         find_library(DOLRECOMP_LLVM_SHARED_IMPORT
+@@ -225,6 +242,9 @@ file(GLOB DOLRECOMP_CODEGEN_SOURCES CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/llvm/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.c"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/ir/*.h")
@@ -20,8 +58,52 @@ index d65d556..96a6eb5 100644
  list(SORT DOLRECOMP_CODEGEN_SOURCES)
  set(DOLRECOMP_CODEGEN_DIGEST "")
  foreach(_codegen_source IN LISTS DOLRECOMP_CODEGEN_SOURCES)
+diff --git a/src/app/main.c b/src/app/main.c
+index e37c893..406cb2c 100644
+--- a/src/app/main.c
++++ b/src/app/main.c
+@@ -196,6 +196,39 @@ int main(int argc, char** argv) {
+             return 1;
+         }
+ 
++        /* Turbulence: the relocated REL image (file layout, sections patched
++           for rel_start_base) so module tables hash exactly the bytes the
++           runtime verifies. Matches ModernGekko's DolRecomp. */
++        {
++            char image_dir[1200];
++            char image_path[1200];
++            if (!path_dirname(output_path, image_dir, sizeof(image_dir)) ||
++                snprintf(image_path, sizeof(image_path), "%s/rel_image.bin", image_dir) >=
++                    (int)sizeof(image_path)) {
++                fprintf(stderr, "error: REL image output path is too long\n");
++                rel_free(&rel);
++                return 1;
++            }
++            u8* image = (u8*)malloc(rel.file_size);
++            FILE* f = image ? fopen(image_path, "wb") : NULL;
++            if (!f) {
++                fprintf(stderr, "error: cannot write %s\n", image_path);
++                free(image);
++                rel_free(&rel);
++                return 1;
++            }
++            memcpy(image, rel.file_data, rel.file_size);
++            for (u32 i = 0; i < rel.section_count; i++) {
++                const RELSection* section = &rel.sections[i];
++                if (section->size && !section->bss && section->owned_data)
++                    memcpy(image + section->offset, section->owned_data, section->size);
++            }
++            fwrite(image, 1, rel.file_size, f);
++            fclose(f);
++            free(image);
++            printf("  relocated image: %s\n", image_path);
++        }
++
+         rel_free(&rel);
+         return 0;
+     }
 diff --git a/src/app/pipeline.c b/src/app/pipeline.c
-index 512d020..1ddfb1f 100644
+index 512d020..77eaaac 100644
 --- a/src/app/pipeline.c
 +++ b/src/app/pipeline.c
 @@ -55,7 +55,7 @@ static u32 c_chunk_instructions(void) {
@@ -33,7 +115,17 @@ index 512d020..1ddfb1f 100644
  
  typedef struct {
      const PPCInst* insts;
-@@ -359,9 +359,15 @@ static int append_llvm_abi_edge(DolLLVMCallEdge** edges, u32* count,
+@@ -283,6 +283,9 @@ static u64 llvm_job_hash(const LLVMChunkJob* job) {
+     if (!codegen_level || !codegen_level[0])
+         codegen_level = "2";
+     hash = hash_bytes(hash, codegen_level, strlen(codegen_level));
++    const char* game_semantics = getenv("DOLRECOMP_LLVM_GAME_SEMANTICS");
++    if (game_semantics && game_semantics[0] && strcmp(game_semantics, "0") != 0)
++        hash = hash_bytes(hash, "game-semantics", 14);
+     const char* write_journal = getenv("DOLRECOMP_LLVM_WRITE_JOURNAL");
+     if (!write_journal)
+         write_journal = "0";
+@@ -359,9 +362,15 @@ static int append_llvm_abi_edge(DolLLVMCallEdge** edges, u32* count,
      return 1;
  }
  
@@ -50,7 +142,7 @@ index 512d020..1ddfb1f 100644
      DolLLVMCallEdge* edges = NULL;
      u32 edge_count = 0;
      u32 edge_capacity = 0;
-@@ -370,12 +376,9 @@ static int prepare_llvm_function_abis(
+@@ -370,12 +379,9 @@ static int prepare_llvm_function_abis(
          const LoadedCodeSection* section = &sections[s];
          if (!section->data && section->size)
              goto fail;
@@ -66,7 +158,108 @@ index 512d020..1ddfb1f 100644
              PPCInst* instructions =
                  (PPCInst*)malloc((size_t)count * sizeof(*instructions));
              if (!instructions)
-@@ -477,6 +480,143 @@ static u32* collect_llvm_entry_points(const LoadedCodeSection* sections,
+@@ -435,11 +441,89 @@ fail:
+     return 0;
+ }
+ 
++/* Turbulence: DOLRECOMP_LLVM_PEER=<main.dol or .rel> (plus
++ * DOLRECOMP_LLVM_PEER_REL_BASE for a REL) adds the other module's code to
++ * function partitioning and ABI analysis without emitting it. Compiling
++ * main.dol and its REL each with the other as peer gives both compiles the
++ * same function ranges and ABIs, so calls between them become direct native
++ * calls instead of dispatcher round trips (Sonic Riders' REL calls main.dol
++ * math helpers millions of times a second). */
++typedef struct {
++    int attempted;
++    int ok;
++    DOLFile dol;
++    RELFile rel;
++    LoadedCodeSection sections[32];
++    u32 count;
++    u32 entry;
++} LLVMPeer;
++static LLVMPeer g_llvm_peer;
++
++static int load_llvm_peer(void) {
++    if (g_llvm_peer.attempted)
++        return g_llvm_peer.ok;
++    g_llvm_peer.attempted = 1;
++    const char* path = getenv("DOLRECOMP_LLVM_PEER");
++    if (!path || !path[0]) {
++        g_llvm_peer.ok = 1;
++        return 1;
++    }
++    const char* base_text = getenv("DOLRECOMP_LLVM_PEER_REL_BASE");
++    if (base_text && base_text[0]) {
++        u32 base = (u32)strtoul(base_text, NULL, 0);
++        if (!rel_load(&g_llvm_peer.rel, path, base))
++            return 0;
++        const RELFile* rel = &g_llvm_peer.rel;
++        for (u32 i = 0; i < rel->section_count; i++) {
++            const RELSection* rel_section = &rel->sections[i];
++            if (!rel_section->executable || !rel_section->size || !rel_section->data)
++                continue;
++            if (g_llvm_peer.count >= 32u)
++                return 0;
++            LoadedCodeSection* section = &g_llvm_peer.sections[g_llvm_peer.count++];
++            section->label = "rel";
++            section->name = NULL;
++            section->data = rel_section->data;
++            section->index = rel_section->index;
++            section->file_offset = rel_section->offset;
++            section->address = rel_section->address;
++            section->size = rel_section->size;
++            section->embedded_data_mode = EMBEDDED_DATA_DOL;
++        }
++        g_llvm_peer.entry = rel->entry_point;
++    } else {
++        if (!dol_load(&g_llvm_peer.dol, path))
++            return 0;
++        const DOLFile* dol = &g_llvm_peer.dol;
++        for (u32 i = 0; i < DOL_NUM_TEXT; i++) {
++            if (dol->header.text_sizes[i] == 0)
++                continue;
++            const u8* data = dol_get_text_section(dol, (int)i);
++            if (!data)
++                continue;
++            LoadedCodeSection* section = &g_llvm_peer.sections[g_llvm_peer.count++];
++            section->label = "text";
++            section->name = NULL;
++            section->data = data;
++            section->index = i;
++            section->file_offset = dol->header.text_offsets[i];
++            section->address = dol->header.text_addresses[i];
++            section->size = dol->header.text_sizes[i];
++            section->embedded_data_mode = EMBEDDED_DATA_DOL;
++        }
++        g_llvm_peer.entry = dol->header.entry_point;
++    }
++    printf("  LLVM peer for direct cross-module calls: %s (%u code sections)\n",
++           path, g_llvm_peer.count);
++    g_llvm_peer.ok = 1;
++    return 1;
++}
++
+ static u32* collect_llvm_entry_points(const LoadedCodeSection* sections,
+                                       u32 section_count, u32 program_entry,
+                                       const DolRecompSymbolMap* symbols,
+                                       u32* result_count) {
+-    size_t capacity = 1u + (symbols ? symbols->count : 0u);
++    size_t capacity = 2u + (symbols ? symbols->count : 0u);
+     for (u32 i = 0; i < section_count; i++)
+         capacity += sections[i].size / 4u;
+     u32* points = (u32*)malloc(capacity * sizeof(*points));
+@@ -448,6 +532,9 @@ static u32* collect_llvm_entry_points(const LoadedCodeSection* sections,
+     u32 count = 0;
+     if (llvm_code_address(sections, section_count, program_entry))
+         points[count++] = program_entry;
++    if (g_llvm_peer.count &&
++        llvm_code_address(sections, section_count, g_llvm_peer.entry))
++        points[count++] = g_llvm_peer.entry;
+     if (symbols) {
+         for (u32 i = 0; i < symbols->count; i++) {
+             u32 address = symbols->symbols[i].address;
+@@ -477,6 +564,146 @@ static u32* collect_llvm_entry_points(const LoadedCodeSection* sections,
      return points;
  }
  
@@ -101,7 +294,7 @@ index 512d020..1ddfb1f 100644
 +                                         u32 section_count, u32 program_entry,
 +                                         const DolRecompSymbolMap* symbols,
 +                                         u32* result_count) {
-+    size_t capacity = 1u + (symbols ? symbols->count : 0u);
++    size_t capacity = 2u + (symbols ? symbols->count : 0u);
 +    for (u32 i = 0; i < section_count; i++)
 +        capacity += sections[i].size / 4u * 2u;
 +    u32* points = (u32*)malloc(capacity * sizeof(*points));
@@ -110,6 +303,9 @@ index 512d020..1ddfb1f 100644
 +    u32 count = 0;
 +    if (llvm_code_address(sections, section_count, program_entry))
 +        points[count++] = program_entry;
++    if (g_llvm_peer.count &&
++        llvm_code_address(sections, section_count, g_llvm_peer.entry))
++        points[count++] = g_llvm_peer.entry;
 +    if (symbols) {
 +        for (u32 i = 0; i < symbols->count; i++) {
 +            u32 address = symbols->symbols[i].address;
@@ -210,7 +406,30 @@ index 512d020..1ddfb1f 100644
  static int llvm_cache_dir(char* path, size_t size) {
      const char* configured = getenv("DOLRECOMP_LLVM_CACHE");
      if (configured && (!configured[0] || strcmp(configured, "off") == 0))
-@@ -863,6 +1003,8 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+@@ -792,6 +1019,22 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+         fprintf(stderr, "error: invalid or duplicate LLVM target set\n");
+         return 0;
+     }
++    if (!load_llvm_peer()) {
++        fprintf(stderr, "error: cannot load DOLRECOMP_LLVM_PEER\n");
++        return 0;
++    }
++    /* Own sections first, then the peer's: everything that decides function
++     * ranges and ABIs sees both; only own sections are emitted. */
++    LoadedCodeSection analysis_sections[64];
++    u32 analysis_count = 0;
++    if (section_count + g_llvm_peer.count > 64u) {
++        fprintf(stderr, "error: too many code sections\n");
++        return 0;
++    }
++    for (u32 i = 0; i < section_count; i++)
++        analysis_sections[analysis_count++] = sections[i];
++    for (u32 i = 0; i < g_llvm_peer.count; i++)
++        analysis_sections[analysis_count++] = g_llvm_peer.sections[i];
+     char stem[1024];
+     char header_path[1100];
+     char symbol_header_path[1100];
+@@ -863,9 +1106,11 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
      FunctionList funcs = {0};
      SMCAnalysis smc = {0};
      DolLLVMFunctionRange* ranges = NULL;
@@ -218,8 +437,12 @@ index 512d020..1ddfb1f 100644
 +    u32 partition_counts[64] = {0};
      u32 entry_point_count = 0;
      u32* entry_points = collect_llvm_entry_points(
-         sections, section_count, entry_point, symbols, &entry_point_count);
-@@ -873,10 +1015,35 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+-        sections, section_count, entry_point, symbols, &entry_point_count);
++        analysis_sections, analysis_count, entry_point, symbols, &entry_point_count);
+     if (!entry_points)
+         goto fail;
+     u32 file_count = 0;
+@@ -873,10 +1118,38 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
      const u32 chunk_instructions = options->partition_instructions
                                         ? options->partition_instructions
                                         : llvm_chunk_instructions();
@@ -232,19 +455,20 @@ index 512d020..1ddfb1f 100644
 +    u32 function_start_count = 0;
 +    u32* function_starts =
 +        function_chunks
-+            ? collect_llvm_function_starts(sections, section_count,
++            ? collect_llvm_function_starts(analysis_sections, analysis_count,
 +                                           entry_point, symbols,
 +                                           &function_start_count)
 +            : NULL;
 +    if (function_chunks && !function_starts)
 +        goto fail;
-+    if (section_count > 64u) {
++    if (analysis_count > 64u) {
 +        free(function_starts);
 +        goto fail;
 +    }
-+    for (u32 s = 0; s < section_count; s++) {
++    u32 own_range_count = 0;
++    for (u32 s = 0; s < analysis_count; s++) {
 +        partitions[s] = partition_llvm_section(
-+            &sections[s], chunk_instructions, function_chunks,
++            &analysis_sections[s], chunk_instructions, function_chunks,
 +            llvm_function_chunk_max(chunk_instructions), function_starts,
 +            function_start_count, &partition_counts[s]);
 +        if (!partitions[s]) {
@@ -252,6 +476,8 @@ index 512d020..1ddfb1f 100644
 +            goto fail;
 +        }
 +        range_count += partition_counts[s];
++        if (s < section_count)
++            own_range_count += partition_counts[s];
 +    }
 +    free(function_starts);
 +    if (function_chunks)
@@ -259,31 +485,53 @@ index 512d020..1ddfb1f 100644
      ranges = (DolLLVMFunctionRange*)calloc(range_count, sizeof(*ranges));
      if (!ranges)
          goto fail;
-@@ -885,18 +1052,16 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+@@ -884,20 +1157,36 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+     if (!llvm_cache_dir(cache_dir, sizeof(cache_dir)))
          cache_dir[0] = '\0';
      u32 range_index = 0;
-     for (u32 s = 0; s < section_count; s++) {
+-    for (u32 s = 0; s < section_count; s++) {
 -        u32 instructions = sections[s].size / 4u;
 -        for (u32 start = 0; start < instructions; start += chunk_instructions) {
 -            u32 count = instructions - start;
 -            if (count > chunk_instructions)
 -                count = chunk_instructions;
+-            ranges[range_index].start = sections[s].address + start * 4u;
++    for (u32 s = 0; s < analysis_count; s++) {
 +        for (u32 part = 0; part < partition_counts[s]; part++) {
 +            const u32 start = partitions[s][part].start;
 +            const u32 count = partitions[s][part].count;
-             ranges[range_index].start = sections[s].address + start * 4u;
++            ranges[range_index].start = analysis_sections[s].address + start * 4u;
              ranges[range_index].end = ranges[range_index].start + count * 4u;
              range_index++;
          }
      }
 -    if (!prepare_llvm_function_abis(sections, section_count,
 -                                    chunk_instructions, ranges, range_count))
-+    if (!prepare_llvm_function_abis(sections, section_count, partitions,
++    if (!prepare_llvm_function_abis(analysis_sections, analysis_count, partitions,
 +                                    partition_counts, ranges, range_count))
          goto fail;
++    if (g_llvm_peer.count) {
++        /* Both modules' compiles must agree on every range and ABI. */
++        u64 digest = 0xCBF29CE484222325ull;
++        u32* order = (u32*)malloc((size_t)range_count * sizeof(*order));
++        if (!order)
++            goto fail;
++        for (u32 i = 0; i < range_count; i++)
++            order[i] = ranges[i].start;
++        qsort(order, range_count, sizeof(*order), compare_u32);
++        for (u32 i = 0; i < range_count; i++) {
++            const DolLLVMFunctionRange* range =
++                llvm_range_for(ranges, range_count, order[i]);
++            digest = hash_bytes(digest, range, sizeof(*range));
++        }
++        free(order);
++        printf("  cross-module range digest: %016llx (%u ranges)\n",
++               (unsigned long long)digest, range_count);
++    }
      if (getenv("DOLRECOMP_LLVM_ABI_STATS")) {
          for (u32 variant = 0; variant < profile_count; variant++) {
-@@ -941,8 +1106,7 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+             DolLLVMOptions stats_options = {0};
+@@ -941,8 +1230,7 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
              }
          }
  
@@ -293,7 +541,7 @@ index 512d020..1ddfb1f 100644
          u32 job_total = chunk_total * profile_count;
          LLVMChunkJob* chunk_jobs =
              (LLVMChunkJob*)calloc(job_total, sizeof(*chunk_jobs));
-@@ -950,12 +1114,10 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+@@ -950,12 +1238,10 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
              free(insts);
              goto fail;
          }
@@ -309,7 +557,16 @@ index 512d020..1ddfb1f 100644
              u32 output_index = file_count / profile_count;
              LLVMChunkJob* job = &chunk_jobs[chunk_index * profile_count];
              for (u32 variant = 0; variant < profile_count; variant++) {
-@@ -1124,6 +1286,8 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+@@ -994,7 +1280,7 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
+                 target_job->count = chunk_count;
+                 target_job->function_address = function_address;
+                 target_job->index = file_count + variant + 1u;
+-                target_job->total = range_count * profile_count;
++                target_job->total = own_range_count * profile_count;
+                 target_job->ranges = ranges;
+                 target_job->range_count = range_count;
+                 target_job->entry_points = entry_points;
+@@ -1124,6 +1410,8 @@ static int emit_code_sections_llvm(const LoadedCodeSection* sections,
      smc_analysis_free(&smc);
      function_list_free(&funcs);
      free(ranges);
@@ -318,7 +575,7 @@ index 512d020..1ddfb1f 100644
      free(entry_points);
      printf("done!\n  header: %s\n  objects: %s (%u files)\n",
             header_path, chunks_dir, file_count);
-@@ -1133,6 +1297,8 @@ fail:
+@@ -1133,6 +1421,8 @@ fail:
      smc_analysis_free(&smc);
      function_list_free(&funcs);
      free(ranges);
@@ -432,29 +689,111 @@ index 14c7045..26dc213 100644
          emit_function_lookup(out, funcs, "");
      fprintf(out, "\nstatic inline int dolrecomp_call_original(CPUState* ctx, u32 address) {\n");
      fprintf(out, "    DolRecompFunction fn = dolrecomp_find_original(address);\n");
+diff --git a/src/backend/llvm/emitter.cpp b/src/backend/llvm/emitter.cpp
+index c888e72..6ff42a9 100644
+--- a/src/backend/llvm/emitter.cpp
++++ b/src/backend/llvm/emitter.cpp
+@@ -1,4 +1,7 @@
+ #include "backend/llvm/emitter.h"
++
++#include <cstdlib>
++#include <cstring>
+ #include "cpu/cpu.h"
+ 
+ #include <cstdio>
+@@ -18,6 +21,14 @@ namespace dolllvm {
+ 
+ using namespace llvm;
+ 
++bool gameSemanticsEnabled() {
++  static const bool enabled = [] {
++    const char *value = std::getenv("DOLRECOMP_LLVM_GAME_SEMANTICS");
++    return value && value[0] && std::strcmp(value, "0") != 0;
++  }();
++  return enabled;
++}
++
+ FunctionEmitter::FunctionEmitter(LLVMContext &context, Module &module,
+                                  const DolIRFunction &source,
+                                  const DolLLVMOptions &options)
+@@ -29,6 +40,7 @@ FunctionEmitter::FunctionEmitter(LLVMContext &context, Module &module,
+       write_journal_(options.instrumentation ==
+                      DOLLLVM_INSTRUMENTATION_LOCKSTEP),
+       semantics_(options.semantics),
++      game_(gameSemanticsEnabled()),
+       symbol_suffix_(options.symbol_suffix ? options.symbol_suffix : ""),
+       fixed_memory_layout_(options.fixed_memory_layout != 0),
+       state_in_memory_(options.state_in_memory != 0),
 diff --git a/src/backend/llvm/emitter.h b/src/backend/llvm/emitter.h
-index 9263c79..c5ce63a 100644
+index 9263c79..0955465 100644
 --- a/src/backend/llvm/emitter.h
 +++ b/src/backend/llvm/emitter.h
-@@ -162,6 +162,7 @@ private:
+@@ -3,6 +3,8 @@
+ 
+ #include "backend/llvm/llvm_backend.h"
+ 
++namespace dolllvm { bool gameSemanticsEnabled(); }
++
+ #include <array>
+ #include <cstddef>
+ #include <string>
+@@ -162,6 +164,8 @@ private:
    void emitLSWX(const DolIRInstruction &instruction);
    llvm::Value *emitRuntimeBoundary(const DolIRInstruction &instruction);
    void emitExactFloat(u64 descriptor);
 +  void emitExactFloatSlow(u64 descriptor);
++  llvm::Value *gameCompareField(llvm::Value *left, llvm::Value *right);
    void emitExactPaired(u64 descriptor);
    llvm::Value *emitPSQ(const DolIRInstruction &instruction);
    llvm::Value *emitKnownPSQ(const DolIRInstruction &instruction, u32 type,
+@@ -269,6 +273,12 @@ private:
+   u32 entry_point_count_ = 0;
+   bool write_journal_ = false;
+   DolLLVMSemantics semantics_ = DOLLLVM_SEMANTICS_EXACT;
++  // Game semantics (DOLRECOMP_LLVM_GAME_SEMANTICS=1): plain host FP with
++  // round-to-nearest, no FPRF/FPSCR result tracking, no PowerPC NaN
++  // payload fixups and no store-driven reservation clearing. Paired-single
++  // multiplier rounding (25-bit) is kept. Matches what a game needs, not
++  // what a conformance test needs.
++  bool game_ = false;
+   std::string symbol_suffix_;
+   bool fixed_memory_layout_ = false;
+   bool state_in_memory_ = false;
 diff --git a/src/backend/llvm/exits.cpp b/src/backend/llvm/exits.cpp
-index 43693e9..99c81cd 100644
+index 43693e9..7a3cfe5 100644
 --- a/src/backend/llvm/exits.cpp
 +++ b/src/backend/llvm/exits.cpp
-@@ -98,9 +98,16 @@ void FunctionEmitter::emitEntry() {
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ #include "cpu/cpu.h"
+ 
+@@ -20,7 +21,7 @@ void FunctionEmitter::emitEntry() {
+   return_pc_ = builder_.CreateTrunc(
+       builder_.CreateLShr(control_pc_, builder_.getInt64(32)),
+       Type::getInt32Ty(context_));
+-  Type *pointer = PointerType::getUnqual(context_);
++  PointerType *pointer = PointerType::getUnqual(context_);
+   cycles_ =
+       builder_.CreateAlloca(Type::getInt64Ty(context_), nullptr, "cycles");
+   guard_cycles_local_ = builder_.CreateAlloca(Type::getInt64Ty(context_),
+@@ -69,7 +70,7 @@ void FunctionEmitter::emitEntry() {
+   BasicBlock *query =
+       BasicBlock::Create(context_, "interception_query", function_);
+   Value *hostCall = loadOffset(pointer, offsetof(CPUState, host_call));
+-  Function *expect = Intrinsic::getDeclaration(&module_, Intrinsic::expect,
++  Function *expect = intrinsicDeclaration(&module_, Intrinsic::expect,
+                                                {Type::getInt1Ty(context_)});
+   Value *noInterception = builder_.CreateCall(
+       expect, {builder_.CreateIsNull(hostCall), builder_.getTrue()});
+@@ -98,10 +99,17 @@ void FunctionEmitter::emitEntry() {
    ram_ = loadOffset(pointer, offsetof(CPUState, ram));
    ram_size_ =
        loadOffset(Type::getInt32Ty(context_), offsetof(CPUState, ram_size));
 -  mem2_ = loadOffset(pointer, offsetof(CPUState, exram));
 -  mem2_size_ =
 -      loadOffset(Type::getInt32Ty(context_), offsetof(CPUState, exram_size));
+-  Function *assume = Intrinsic::getDeclaration(&module_, Intrinsic::assume);
 +  // The fixed GameCube profile has no second RAM bank. Guest addresses
 +  // outside MEM1 still go through the host's external access handlers.
 +  if (fixed_memory_layout_ && expected_mem2_size_ == 0) {
@@ -465,10 +804,11 @@ index 43693e9..99c81cd 100644
 +    mem2_size_ =
 +        loadOffset(Type::getInt32Ty(context_), offsetof(CPUState, exram_size));
 +  }
-   Function *assume = Intrinsic::getDeclaration(&module_, Intrinsic::assume);
++  Function *assume = intrinsicDeclaration(&module_, Intrinsic::assume);
    Value *ramSizeValid =
        fixed_memory_layout_
-@@ -112,7 +119,7 @@ void FunctionEmitter::emitEntry() {
+           ? builder_.CreateICmpEQ(ram_size_,
+@@ -112,7 +120,7 @@ void FunctionEmitter::emitEntry() {
    builder_.CreateCall(
        assume,
        {builder_.CreateICmpULE(mem2_size_, builder_.getInt32(WII_MEM2_SIZE))});
@@ -477,24 +817,93 @@ index 43693e9..99c81cd 100644
      Value *mem2SizeValid = builder_.CreateOr(
          builder_.CreateIsNull(mem2_),
          builder_.CreateICmpEQ(mem2_size_,
+@@ -204,7 +212,7 @@ void FunctionEmitter::returnFromBody() {
+       Value *buffer = builder_.CreateStructGEP(chainType(), chain_, 0);
+       if (intrinsic_escapes_) {
+         builder_.CreateCall(
+-            Intrinsic::getDeclaration(&module_, Intrinsic::eh_sjlj_longjmp),
++            intrinsicDeclaration(&module_, Intrinsic::eh_sjlj_longjmp),
+             {buffer});
+       } else {
+         auto longjmp = module_.getOrInsertFunction(
 diff --git a/src/backend/llvm/floating_point.cpp b/src/backend/llvm/floating_point.cpp
-index 5064636..52d03db 100644
+index 5064636..f196a9d 100644
 --- a/src/backend/llvm/floating_point.cpp
 +++ b/src/backend/llvm/floating_point.cpp
-@@ -12,7 +12,7 @@ namespace dolllvm {
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ #include "cpu/cpu.h"
+ 
+@@ -12,7 +13,18 @@ namespace dolllvm {
  using namespace llvm;
  
  
 -void FunctionEmitter::emitExactFloat(u64 descriptor) {
++Value *FunctionEmitter::gameCompareField(Value *left, Value *right) {
++  // Game semantics: CR field only (LT/GT/EQ/UN); FPSCR FPCC and the
++  // VXSNAN/VXVC exception bits are not tracked.
++  Value *lt = builder_.CreateFCmpOLT(left, right);
++  Value *gt = builder_.CreateFCmpOGT(left, right);
++  Value *eq = builder_.CreateFCmpOEQ(left, right);
++  Value *field = builder_.CreateSelect(eq, builder_.getInt32(2u), builder_.getInt32(1u));
++  field = builder_.CreateSelect(gt, builder_.getInt32(4u), field);
++  return builder_.CreateSelect(lt, builder_.getInt32(8u), field, "fcmp.field");
++}
++
 +void FunctionEmitter::emitExactFloatSlow(u64 descriptor) {
    auto op = static_cast<DolIRExactFloat>(descriptor & 0xFFu);
    u32 d = (descriptor >> 8) & 0xFFu;
    u32 a = (descriptor >> 16) & 0xFFu;
+@@ -27,6 +39,13 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+   };
+   Type *ptr = PointerType::getUnqual(context_);
+   Type *f64 = Type::getDoubleTy(context_);
++  if (game_ && (op == DOLIR_EXACT_FCMPU || op == DOLIR_EXACT_FCMPO)) {
++    auto crSlot = static_cast<DolIRStateSlot>(DOLIR_STATE_CR0 + crfd);
++    Value *field = gameCompareField(stateValue(fprSlot(a)), stateValue(fprSlot(b)));
++    builder_.CreateStore(field, state_[crSlot]);
++    noteStateWrite(crSlot, field);
++    return;
++  }
+   syncState(DOLIR_STATE_FPSCR);
+ 
+   if (op == DOLIR_EXACT_FCMPU || op == DOLIR_EXACT_FCMPO) {
+@@ -116,6 +135,24 @@ void FunctionEmitter::emitExactFloat(u64 descriptor) {
+     reloadState(destination);
+     if (single)
+       reloadState(ps1Slot(d));
++  } else if (game_ && (op == DOLIR_EXACT_FCTIW || op == DOLIR_EXACT_FCTIWZ)) {
++    // Game semantics: saturating conversion, NaN -> 0x80000000, current
++    // rounding mode assumed round-to-nearest; no FPSCR exception bits.
++    Value *source = stateValue(fprSlot(b));
++    if (op == DOLIR_EXACT_FCTIW) {
++      Function *rint = intrinsicDeclaration(&module_, Intrinsic::rint, {f64});
++      source = builder_.CreateCall(rint, {source}, "fctiw.rint");
++    }
++    Type *i32 = Type::getInt32Ty(context_);
++    Type *i64 = Type::getInt64Ty(context_);
++    Function *saturate =
++        intrinsicDeclaration(&module_, Intrinsic::fptosi_sat, {i32, f64});
++    Value *integer = builder_.CreateCall(saturate, {source}, "fctiw.sat");
++    integer = builder_.CreateSelect(builder_.CreateFCmpUNO(source, source),
++                                    builder_.getInt32(0x80000000u), integer);
++    Value *bits = builder_.CreateOr(builder_.CreateZExt(integer, i64),
++                                    builder_.getInt64(0xFFF8000000000000ull));
++    builder_.CreateStore(builder_.CreateBitCast(bits, f64), state_[destination]);
+   } else if (op == DOLIR_EXACT_FCTIW || op == DOLIR_EXACT_FCTIWZ) {
+     AllocaInst *output = temporary(Type::getInt64Ty(context_), "fctiw.result");
+     builder_.CreateStore(
 diff --git a/src/backend/llvm/fp_fixups.cpp b/src/backend/llvm/fp_fixups.cpp
-index 4376667..b6a90eb 100644
+index 4376667..7b6660f 100644
 --- a/src/backend/llvm/fp_fixups.cpp
 +++ b/src/backend/llvm/fp_fixups.cpp
-@@ -5,6 +5,7 @@
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/fp_fixups.h"
+ 
+ #include <llvm/IR/Constants.h>
+@@ -5,6 +6,7 @@
  #include <llvm/IR/IRBuilder.h>
  #include <llvm/IR/Intrinsics.h>
  #include <llvm/IR/Module.h>
@@ -502,7 +911,7 @@ index 4376667..b6a90eb 100644
  
  #include "common/types.h"
  
-@@ -18,7 +19,10 @@ static void markColdFixup(Function *function) {
+@@ -18,7 +20,10 @@ static void markColdFixup(Function *function) {
    function->addFnAttr(Attribute::NoInline);
    function->addFnAttr(Attribute::NoUnwind);
    function->addFnAttr(Attribute::WillReturn);
@@ -514,11 +923,155 @@ index 4376667..b6a90eb 100644
  }
  
  Function *getPairNaNFixup(Module &module, Type *pairType) {
+@@ -172,7 +177,7 @@ Function *getPairFMARoundingFixup(Module &module) {
+   Value *addend = &*argument;
+   BasicBlock *entry = BasicBlock::Create(context, "entry", fixup);
+   IRBuilder<> builder(entry);
+-  Function *fma = Intrinsic::getDeclaration(
++  Function *fma = intrinsicDeclaration(
+       &module, Intrinsic::experimental_constrained_fma, {pairType});
+   auto binary = [&](Intrinsic::ID id, Value *a, Value *b) {
+     return builder.CreateConstrainedFPBinOp(
+diff --git a/src/backend/llvm/fpr_state.cpp b/src/backend/llvm/fpr_state.cpp
+index 9c7ee07..8bdb4a2 100644
+--- a/src/backend/llvm/fpr_state.cpp
++++ b/src/backend/llvm/fpr_state.cpp
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ 
+ #include "backend/llvm/fp_fixups.h"
+@@ -70,6 +71,20 @@ void FunctionEmitter::writePairF64(u32 reg, Value *pair, bool exactSingle,
+ 
+ Value *FunctionEmitter::constrainedPairBinary(unsigned intrinsic, Value *left,
+                                               Value *right) {
++  if (game_) {
++    switch (intrinsic) {
++    case Intrinsic::experimental_constrained_fadd:
++      return builder_.CreateFAdd(left, right, "ps.math");
++    case Intrinsic::experimental_constrained_fsub:
++      return builder_.CreateFSub(left, right, "ps.math");
++    case Intrinsic::experimental_constrained_fmul:
++      return builder_.CreateFMul(left, right, "ps.math");
++    case Intrinsic::experimental_constrained_fdiv:
++      return builder_.CreateFDiv(left, right, "ps.math");
++    default:
++      break;
++    }
++  }
+   auto *vector = dyn_cast<FixedVectorType>(left->getType());
+   if (vector && vector->getNumElements() == 2 &&
+       vector->getElementType()->isFloatTy()) {
+@@ -93,6 +108,8 @@ Value *FunctionEmitter::roundPairToSingle(Value *pair) {
+   Type *pairType = FixedVectorType::get(Type::getFloatTy(context_), 2);
+   if (pair->getType() == pairType)
+     return pair;
++  if (game_)
++    return builder_.CreateFPTrunc(pair, pairType, "ps.round");
+   return builder_.CreateConstrainedFPCast(
+       Intrinsic::experimental_constrained_fptrunc, pair, pairType, nullptr,
+       "ps.round", nullptr, RoundingMode::Dynamic, fp::ebIgnore);
+@@ -130,7 +147,7 @@ Value *FunctionEmitter::forcePairedMultiplierPrecision(Value *pair) {
+ 
+   builder_.SetInsertPoint(rare);
+   Function *ctlz =
+-      Intrinsic::getDeclaration(&module_, Intrinsic::ctlz, {integerPair});
++      intrinsicDeclaration(&module_, Intrinsic::ctlz, {integerPair});
+   Value *leading =
+       builder_.CreateCall(ctlz, {fraction, ConstantInt::getFalse(context_)});
+   Value *shift = builder_.CreateSub(leading, splat(11));
+@@ -166,7 +183,7 @@ Value *FunctionEmitter::forcePairedMultiplierPrecision(Value *pair) {
+ 
+ Value *FunctionEmitter::preferPairedNaN(Value *result, Value *left,
+                                         Value *right, bool operandsFinite) {
+-  if (operandsFinite)
++  if (operandsFinite || game_)
+     return result;
+   Value *resultNaN = builder_.CreateFCmpUNO(result, result);
+   Value *hasExceptionalLane =
+@@ -195,7 +212,10 @@ Value *FunctionEmitter::preferPairedNaN(Value *result, Value *left,
+   return selected;
+ }
+ 
+-void FunctionEmitter::updateFPRF(Value *lane0) { pending_fprf_ = lane0; }
++void FunctionEmitter::updateFPRF(Value *lane0) {
++  if (!game_)
++    pending_fprf_ = lane0;
++}
+ 
+ void FunctionEmitter::materializeFPRF() {
+   if (!pending_fprf_)
+diff --git a/src/backend/llvm/instructions.cpp b/src/backend/llvm/instructions.cpp
+index 1870bda..6ff92bc 100644
+--- a/src/backend/llvm/instructions.cpp
++++ b/src/backend/llvm/instructions.cpp
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ 
+ #include <llvm/IR/Constants.h>
+@@ -77,7 +78,7 @@ Value *FunctionEmitter::bswap(Value *value) {
+   if (integer->getBitWidth() == 8)
+     return value;
+   Function *intrinsic =
+-      Intrinsic::getDeclaration(&module_, Intrinsic::bswap, {value->getType()});
++      intrinsicDeclaration(&module_, Intrinsic::bswap, {value->getType()});
+   return builder_.CreateCall(intrinsic, {value});
+ }
+ 
+@@ -141,14 +142,14 @@ bool FunctionEmitter::emitInstruction(const DolIRInstruction &inst,
+     break;
+   case DOLIR_OP_ROTL: {
+     Function *intrinsic =
+-        Intrinsic::getDeclaration(&module_, Intrinsic::fshl, {resultType});
++        intrinsicDeclaration(&module_, Intrinsic::fshl, {resultType});
+     result = builder_.CreateCall(
+         intrinsic, {operand(inst, 0), operand(inst, 0), operand(inst, 1)});
+     break;
+   }
+   case DOLIR_OP_CLZ: {
+     Function *intrinsic =
+-        Intrinsic::getDeclaration(&module_, Intrinsic::ctlz, {resultType});
++        intrinsicDeclaration(&module_, Intrinsic::ctlz, {resultType});
+     result = builder_.CreateCall(
+         intrinsic, {operand(inst, 0), ConstantInt::getFalse(context_)});
+     break;
+@@ -212,7 +213,7 @@ bool FunctionEmitter::emitInstruction(const DolIRInstruction &inst,
+     break;
+   case DOLIR_OP_FABS: {
+     Function *intrinsic =
+-        Intrinsic::getDeclaration(&module_, Intrinsic::fabs, {resultType});
++        intrinsicDeclaration(&module_, Intrinsic::fabs, {resultType});
+     result = builder_.CreateCall(intrinsic, {operand(inst, 0)});
+     break;
+   }
 diff --git a/src/backend/llvm/llvm_backend.cpp b/src/backend/llvm/llvm_backend.cpp
-index a2fca3f..a9cf531 100644
+index a2fca3f..a9b86fd 100644
 --- a/src/backend/llvm/llvm_backend.cpp
 +++ b/src/backend/llvm/llvm_backend.cpp
-@@ -236,11 +236,12 @@ extern "C" bool dolllvm_codegen_fingerprint(const DolLLVMOptions *options,
+@@ -61,7 +61,8 @@ void applyTargetAttributes(Module &module,
+     if (!profile.features.empty())
+       function.addFnAttr("target-features", profile.features);
+     function.addFnAttr(Attribute::NoUnwind);
+-    if (options.semantics == DOLLLVM_SEMANTICS_EXACT)
++    if (options.semantics == DOLLLVM_SEMANTICS_EXACT &&
++        !dolllvm::gameSemanticsEnabled())
+       function.addFnAttr("strictfp");
+   }
+ }
+@@ -158,7 +159,11 @@ extern "C" bool dolllvm_emit_object(const DolIRModule *source,
+ 
+   LLVMContext context;
+   Module module("dolrecomp_native", context);
++#if LLVM_VERSION_MAJOR >= 21
++  module.setTargetTriple(Triple(profile.triple));
++#else
+   module.setTargetTriple(profile.triple);
++#endif
+   module.setDataLayout(machine->createDataLayout());
+   module.setSourceFileName("dolrecomp://deterministic/module");
+   std::string text;
+@@ -236,11 +241,12 @@ extern "C" bool dolllvm_codegen_fingerprint(const DolLLVMOptions *options,
        out, size,
        "llvm=%s|triple=%s|cpu=%s|features=%s|native-abi=%u|mask-words=%u|"
        "state-count=%u|calling=fastcc|control=pc32x2|return=i64-lanes|"
@@ -535,7 +1088,7 @@ index a2fca3f..a9cf531 100644
    return written >= 0 && static_cast<size_t>(written) < size;
  }
 diff --git a/src/backend/llvm/memory.cpp b/src/backend/llvm/memory.cpp
-index a3b90cf..168f3ef 100644
+index a3b90cf..b25cf38 100644
 --- a/src/backend/llvm/memory.cpp
 +++ b/src/backend/llvm/memory.cpp
 @@ -9,9 +9,7 @@
@@ -548,7 +1101,15 @@ index a3b90cf..168f3ef 100644
  Value *FunctionEmitter::normalizeAddress(Value *address) {
    return builder_.CreateAnd(address, builder_.getInt32(~0x40000000u));
  }
-@@ -168,7 +166,7 @@ void FunctionEmitter::clearReservation(Value *address) {
+@@ -162,13 +160,15 @@ Value *FunctionEmitter::emitGuestLoad(const DolIRInstruction &instruction,
+ }
+ 
+ void FunctionEmitter::clearReservation(Value *address) {
++  if (game_)
++    return;
+   Value *valid = builder_.CreateLoad(Type::getInt1Ty(context_),
+                                      state_[DOLIR_STATE_RESERVE_VALID]);
+   Value *reserved = builder_.CreateLoad(Type::getInt32Ty(context_),
                                          state_[DOLIR_STATE_RESERVE_ADDR]);
    Value *differentLine = builder_.CreateICmpNE(
        builder_.CreateAnd(builder_.CreateXor(reserved, address),
@@ -557,7 +1118,7 @@ index a3b90cf..168f3ef 100644
        builder_.getInt32(0));
    builder_.CreateStore(builder_.CreateAnd(valid, differentLine),
                         state_[DOLIR_STATE_RESERVE_VALID]);
-@@ -223,7 +221,9 @@ void FunctionEmitter::externalWrite(Value *address, Value *value, u32 width) {
+@@ -223,7 +223,9 @@ void FunctionEmitter::externalWrite(Value *address, Value *value, u32 width) {
    builder_.CreateCall(
        functionType, fn,
        {ctx_, address,
@@ -568,7 +1129,7 @@ index a3b90cf..168f3ef 100644
         builder_.getInt8(width)});
    Value *exception =
        loadOffset(Type::getInt32Ty(context_), offsetof(CPUState, exception));
-@@ -252,7 +252,8 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
+@@ -252,7 +254,8 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
      return;
    }
    materializeFPRF();
@@ -578,7 +1139,7 @@ index a3b90cf..168f3ef 100644
    Value *normalized = normalizeAddress(address);
    BasicBlock *mem1Block = BasicBlock::Create(context_, "store_mem1", function_);
    BasicBlock *checkMem2 =
-@@ -265,6 +266,7 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
+@@ -265,6 +268,7 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
                          MDBuilder(context_).createBranchWeights(2000, 1));
  
    builder_.SetInsertPoint(mem1Block);
@@ -586,7 +1147,7 @@ index a3b90cf..168f3ef 100644
    Value *mem1Offset =
        builder_.CreateSub(normalized, builder_.getInt32(GC_RAM_BASE));
    journal(mem1Offset, width);
-@@ -281,6 +283,7 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
+@@ -281,6 +285,7 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
                          MDBuilder(context_).createBranchWeights(2000, 1));
  
    builder_.SetInsertPoint(mem2Block);
@@ -594,12 +1155,153 @@ index a3b90cf..168f3ef 100644
    Value *mem2Offset =
        builder_.CreateSub(normalized, builder_.getInt32(WII_MEM2_BASE));
    Value *mem2Ptr =
-@@ -293,5 +296,4 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
+@@ -293,5 +298,4 @@ void FunctionEmitter::emitGuestStore(const DolIRInstruction &instruction,
    builder_.CreateBr(join);
    builder_.SetInsertPoint(join);
  }
 -
  } // namespace dolllvm
+diff --git a/src/backend/llvm/native_exits.cpp b/src/backend/llvm/native_exits.cpp
+index d53fd74..7e81d10 100644
+--- a/src/backend/llvm/native_exits.cpp
++++ b/src/backend/llvm/native_exits.cpp
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ 
+ #include <llvm/IR/BasicBlock.h>
+@@ -199,7 +200,7 @@ void FunctionEmitter::returnNative(Value *pc) {
+     BasicBlock *escape =
+         BasicBlock::Create(context_, "return_escape", function_);
+     Value *matches = builder_.CreateICmpEQ(pc, return_pc_);
+-    Function *expect = Intrinsic::getDeclaration(&module_, Intrinsic::expect,
++    Function *expect = intrinsicDeclaration(&module_, Intrinsic::expect,
+                                                  {Type::getInt1Ty(context_)});
+     matches = builder_.CreateCall(expect, {matches, builder_.getTrue()});
+     builder_.CreateCondBr(matches, normal, escape);
+diff --git a/src/backend/llvm/native_wrapper.cpp b/src/backend/llvm/native_wrapper.cpp
+index 2786bca..4f9b582 100644
+--- a/src/backend/llvm/native_wrapper.cpp
++++ b/src/backend/llvm/native_wrapper.cpp
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ #include "cpu/cpu.h"
+ 
+@@ -58,7 +59,7 @@ bool FunctionEmitter::emitWrapper(raw_ostream &diagnostics) {
+     Value *jumped = nullptr;
+     if (intrinsic_escapes_) {
+       Value *frame =
+-          builder_.CreateCall(Intrinsic::getDeclaration(
++          builder_.CreateCall(intrinsicDeclaration(
+                                   &module_, Intrinsic::frameaddress, {pointer}),
+                               {builder_.getInt32(0)});
+       builder_.CreateStore(
+@@ -66,13 +67,13 @@ bool FunctionEmitter::emitWrapper(raw_ostream &diagnostics) {
+           builder_.CreateInBoundsGEP(
+               bufferTy, buffer, {builder_.getInt64(0), builder_.getInt64(0)}));
+       Value *stack = builder_.CreateCall(
+-          Intrinsic::getDeclaration(&module_, Intrinsic::stacksave, {pointer}));
++          intrinsicDeclaration(&module_, Intrinsic::stacksave, {pointer}));
+       builder_.CreateStore(
+           stack,
+           builder_.CreateInBoundsGEP(
+               bufferTy, buffer, {builder_.getInt64(0), builder_.getInt64(2)}));
+       jumped = builder_.CreateCall(
+-          Intrinsic::getDeclaration(&module_, Intrinsic::eh_sjlj_setjmp),
++          intrinsicDeclaration(&module_, Intrinsic::eh_sjlj_setjmp),
+           {buffer});
+     } else {
+       auto setjmp = module_.getOrInsertFunction(
+diff --git a/src/backend/llvm/paired_fma.cpp b/src/backend/llvm/paired_fma.cpp
+index 672d158..0f2d8ca 100644
+--- a/src/backend/llvm/paired_fma.cpp
++++ b/src/backend/llvm/paired_fma.cpp
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/emitter.h"
+ 
+ #include "backend/llvm/fp_fixups.h"
+@@ -68,7 +69,10 @@ bool FunctionEmitter::emitVectorPairedFMA(DolIRExactPaired op, u32 d, u32 a,
+   };
+ 
+   Value *rounded;
+-  if (hasSingle && !singleSafe) {
++  if (game_) {
++    // No non-IEEE/denormal split: single operands use single math.
++    rounded = emitPath(hasSingle);
++  } else if (hasSingle && !singleSafe) {
+     Value *nonIEEE = niEnabled();
+     BasicBlock *fast = BasicBlock::Create(context_, "fma_single", function_);
+     BasicBlock *strict =
+@@ -103,6 +107,11 @@ bool FunctionEmitter::emitVectorPairedFMA(DolIRExactPaired op, u32 d, u32 a,
+ 
+ Value *FunctionEmitter::constrainedPairFMA(Value *left, Value *multiplier,
+                                            Value *addend) {
++  if (game_) {
++    Function *plainFMA =
++        intrinsicDeclaration(&module_, Intrinsic::fma, {left->getType()});
++    return builder_.CreateCall(plainFMA, {left, multiplier, addend}, "ps.fma");
++  }
+   auto *vector = dyn_cast<FixedVectorType>(left->getType());
+   if (vector && vector->getNumElements() == 2 &&
+       vector->getElementType()->isFloatTy()) {
+@@ -112,7 +121,7 @@ Value *FunctionEmitter::constrainedPairFMA(Value *left, Value *multiplier,
+         builder_.CreateShuffleVector(multiplier, zero, {0, 1, 2, 3});
+     Value *wideAddend =
+         builder_.CreateShuffleVector(addend, zero, {0, 1, 2, 3});
+-    Function *wideFMA = Intrinsic::getDeclaration(
++    Function *wideFMA = intrinsicDeclaration(
+         &module_, Intrinsic::experimental_constrained_fma,
+         {wideLeft->getType()});
+     Value *wide = builder_.CreateConstrainedFPCall(
+@@ -121,7 +130,7 @@ Value *FunctionEmitter::constrainedPairFMA(Value *left, Value *multiplier,
+     return builder_.CreateShuffleVector(wide, PoisonValue::get(wide->getType()),
+                                         {0, 1}, "ps.fma.pair");
+   }
+-  Function *fma = Intrinsic::getDeclaration(
++  Function *fma = intrinsicDeclaration(
+       &module_, Intrinsic::experimental_constrained_fma, {left->getType()});
+   return builder_.CreateConstrainedFPCall(fma, {left, multiplier, addend},
+                                           "ps.fma", RoundingMode::Dynamic,
+@@ -131,7 +140,7 @@ Value *FunctionEmitter::constrainedPairFMA(Value *left, Value *multiplier,
+ Value *FunctionEmitter::correctPairedFMARounding(Value *result, Value *left,
+                                                  Value *multiplier,
+                                                  Value *addend) {
+-  if (result->getType()->getScalarType()->isFloatTy())
++  if (game_ || result->getType()->getScalarType()->isFloatTy())
+     return result;
+ 
+   Type *integerPair = FixedVectorType::get(Type::getInt64Ty(context_), 2);
+@@ -176,7 +185,7 @@ Value *FunctionEmitter::correctPairedFMARounding(Value *result, Value *left,
+ Value *FunctionEmitter::preferPairedFMANaN(Value *result, Value *left,
+                                            Value *addend, Value *multiplier,
+                                            bool operandsFinite) {
+-  if (operandsFinite)
++  if (operandsFinite || game_)
+     return result;
+   Value *resultNaN = builder_.CreateFCmpUNO(result, result);
+   Value *hasNaN =
+diff --git a/src/backend/llvm/paired_single.cpp b/src/backend/llvm/paired_single.cpp
+index 075fa2a..9b17bdd 100644
+--- a/src/backend/llvm/paired_single.cpp
++++ b/src/backend/llvm/paired_single.cpp
+@@ -142,6 +142,15 @@ void FunctionEmitter::emitExactPaired(u64 descriptor) {
+   if (op < DOLIR_EXACT_PS_CMPU0 && op != DOLIR_EXACT_PS_RES &&
+       op != DOLIR_EXACT_PS_RSQRTE && emitVectorPaired(op, d, a, b, c))
+     return;
++  if (game_ && op >= DOLIR_EXACT_PS_CMPU0) {
++    bool lane1 = op == DOLIR_EXACT_PS_CMPU1 || op == DOLIR_EXACT_PS_CMPO1;
++    auto crSlot = static_cast<DolIRStateSlot>(DOLIR_STATE_CR0 + crfd);
++    Value *field = gameCompareField(stateValue(lane1 ? ps1Slot(a) : fprSlot(a)),
++                                    stateValue(lane1 ? ps1Slot(b) : fprSlot(b)));
++    builder_.CreateStore(field, state_[crSlot]);
++    noteStateWrite(crSlot, field);
++    return;
++  }
+   syncState(DOLIR_STATE_FPSCR);
+ 
+   if (op >= DOLIR_EXACT_PS_CMPU0) {
 diff --git a/src/backend/llvm/psq.cpp b/src/backend/llvm/psq.cpp
 index 61edb3d..0c763a3 100644
 --- a/src/backend/llvm/psq.cpp
@@ -724,10 +1426,24 @@ index 61edb3d..0c763a3 100644
      fp_rep_ = incomingRepresentations;
      fp_exact_single_ = incomingExactSingles;
 diff --git a/src/backend/llvm/psq_convert.cpp b/src/backend/llvm/psq_convert.cpp
-index 457af51..febb6eb 100644
+index 457af51..8fe4922 100644
 --- a/src/backend/llvm/psq_convert.cpp
 +++ b/src/backend/llvm/psq_convert.cpp
-@@ -67,20 +67,31 @@ Value *dequantizePSQInteger(IRBuilder<> &builder, Value *value, Value *scale,
+@@ -1,3 +1,4 @@
++#include "backend/llvm/compat.h"
+ #include "backend/llvm/psq_convert.h"
+ 
+ #include <llvm/IR/Constants.h>
+@@ -33,7 +34,7 @@ Value *extendPSQFloat(IRBuilder<> &builder, Module &module, Value *bits) {
+           builder.CreateShl(
+               builder.CreateAnd(x, builder.getInt64(0x3fffffffULL)), 29)));
+ 
+-  Function *ctlz = Intrinsic::getDeclaration(&module, Intrinsic::ctlz, {i32});
++  Function *ctlz = intrinsicDeclaration(&module, Intrinsic::ctlz, {i32});
+   Value *leading = builder.CreateCall(ctlz, {fraction, builder.getInt1(false)});
+   Value *shift = builder.CreateSub(leading, builder.getInt32(8));
+   Value *shiftedFraction = builder.CreateShl(fraction, shift);
+@@ -67,20 +68,31 @@ Value *dequantizePSQInteger(IRBuilder<> &builder, Value *value, Value *scale,
  }
  
  Value *truncatePSQFloat(IRBuilder<> &builder, Value *value) {
@@ -1151,12 +1867,44 @@ index 3fb9a9e..7cfbe86 100644
  
      if (!ok)
          return 1;
+diff --git a/src/backend/llvm/compat.h b/src/backend/llvm/compat.h
+new file mode 100644
+index 0000000..d7ed740
+--- /dev/null
++++ b/src/backend/llvm/compat.h
+@@ -0,0 +1,25 @@
++#ifndef DOLRECOMP_LLVM_COMPAT_H
++#define DOLRECOMP_LLVM_COMPAT_H
++
++// LLVM 20 renamed Intrinsic::getDeclaration to getOrInsertDeclaration and
++// LLVM 21 removed the old name. The Android builder uses Termux's LLVM 21;
++// desktop builds use LLVM 19/20.
++#include <llvm/ADT/ArrayRef.h>
++#include <llvm/Config/llvm-config.h>
++#include <llvm/IR/Function.h>
++#include <llvm/IR/Intrinsics.h>
++#include <llvm/IR/Module.h>
++
++namespace dolllvm {
++inline llvm::Function *intrinsicDeclaration(llvm::Module *module,
++                                            llvm::Intrinsic::ID id,
++                                            llvm::ArrayRef<llvm::Type *> types = {}) {
++#if LLVM_VERSION_MAJOR >= 20
++  return llvm::Intrinsic::getOrInsertDeclaration(module, id, types);
++#else
++  return llvm::Intrinsic::getDeclaration(module, id, types);
++#endif
++}
++} // namespace dolllvm
++
++#endif
 diff --git a/src/backend/llvm/scalar_float.cpp b/src/backend/llvm/scalar_float.cpp
 new file mode 100644
-index 0000000..886d6d5
+index 0000000..843ef64
 --- /dev/null
 +++ b/src/backend/llvm/scalar_float.cpp
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,159 @@
++#include "backend/llvm/compat.h"
 +#include "backend/llvm/emitter.h"
 +#include "cpu/cpu.h"
 +
@@ -1208,12 +1956,37 @@ index 0000000..886d6d5
 +        builder_.CreateAnd(bits, builder_.getInt64(0x0000000008000000ull)));
 +    right = builder_.CreateBitCast(rounded, right->getType());
 +  }
++  if (game_) {
++    Value *plain;
++    if (fused) {
++      Value *addend = stateValue(static_cast<DolIRStateSlot>(DOLIR_STATE_FPR0 + b));
++      if (subtract)
++        addend = builder_.CreateFNeg(addend);
++      Function *fma = intrinsicDeclaration(&module_, Intrinsic::fma,
++                                                {left->getType()});
++      plain = builder_.CreateCall(fma, {left, right, addend}, "scalar.fma");
++    } else if (op == DOLIR_EXACT_FADDS) {
++      plain = builder_.CreateFAdd(left, right, "scalar.math");
++    } else if (op == DOLIR_EXACT_FSUBS) {
++      plain = builder_.CreateFSub(left, right, "scalar.math");
++    } else {
++      plain = builder_.CreateFMul(left, right, "scalar.math");
++    }
++    Value *single = builder_.CreateFPTrunc(plain, builder_.getFloatTy(), "scalar.round");
++    if (negate)
++      single = builder_.CreateFNeg(single);
++    Value *pair = PoisonValue::get(FixedVectorType::get(builder_.getFloatTy(), 2));
++    pair = builder_.CreateInsertElement(pair, single, uint64_t{0});
++    pair = builder_.CreateInsertElement(pair, single, 1u);
++    writePairF32(d, pair, true, FPValueClass::Unknown);
++    return;
++  }
 +  Value *result;
 +  if (fused) {
 +    Value *addend = stateValue(static_cast<DolIRStateSlot>(DOLIR_STATE_FPR0 + b));
 +    if (subtract)
 +      addend = builder_.CreateFNeg(addend);
-+    Function *fma = Intrinsic::getDeclaration(
++    Function *fma = intrinsicDeclaration(
 +        &module_, Intrinsic::experimental_constrained_fma, {left->getType()});
 +    result = builder_.CreateConstrainedFPCall(
 +        fma, {left, right, addend}, "scalar.fma", RoundingMode::Dynamic, fp::ebIgnore);

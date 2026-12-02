@@ -32,7 +32,11 @@
 #include <cmath>
 #include <algorithm>
 #include <vector>
+#if !defined(TURBULENCE_ANDROID_BUILDER)
+// Developer APK: the game module is linked in. The builder APK ships no game
+// code and loads the module compiled on the device instead.
 extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module();
+#endif
 namespace {
 // Dolphin writes the Vulkan pipeline cache only on a clean shutdown, and an
 // Android app is usually killed instead. Drivers without their own disk cache
@@ -79,13 +83,14 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nativeSetDriverDirectories)(JNIEnv*
  File::SetGpuDriverDirectories(Text(env,root),Text(env,libs));
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nativeSupportsCustomDriver)(JNIEnv*,jclass){return Vulkan::SupportsCustomDriver();}
-extern "C" JNIEXPORT void JNICALL JNI_METHOD(nativeStart)(JNIEnv* env,jclass,jobject surface,jstring game,jstring user,jstring sys,jfloat scale,jstring driver_lib){
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(nativeStart)(JNIEnv* env,jclass,jobject surface,jstring game,jstring user,jstring sys,jstring module_path,jfloat scale,jstring driver_lib){
  {std::lock_guard guard(lock);if(state==1)return;}
  if(worker.joinable())worker.join();
  auto* window=ANativeWindow_fromSurface(env,surface);
  if(!window)return;
  std::filesystem::path root=Text(env,game),profile=Text(env,user),system=Text(env,sys);
  const std::string driver=driver_lib?Text(env,driver_lib):std::string();
+ const std::string module=module_path?Text(env,module_path):std::string();
  {std::lock_guard guard(lock);state=1;stopping=false;message="Starting game";}
  frames=0;toggle=false;buttons=0;
  worker=std::jthread([=]{
@@ -108,7 +113,14 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nativeStart)(JNIEnv* env,jclass,job
      setenv("TURBULENCE_PARALLEL_VERTEX", "1", 1);
    else
      unsetenv("TURBULENCE_PARALLEL_VERTEX");
-   config.module=moderngekko::ModuleSource::AttachedDescriptor(staticrecomp_get_module());
+   if(!module.empty())config.module=moderngekko::ModuleSource::DynamicPath(module);
+   else{
+#if defined(TURBULENCE_ANDROID_BUILDER)
+    throw std::runtime_error("No compiled game module");
+#else
+    config.module=moderngekko::ModuleSource::AttachedDescriptor(staticrecomp_get_module());
+#endif
+   }
    config.native_window=window;config.native_metal_layer=window;config.native_surface_scale=scale;
    config.graphics.backend="Vulkan";config.audio.backend="AAudio";config.show_fps_in_title=false;
    config.input.blocks_input=[] {return turbulence::OptionsMenuBlocksInput();};

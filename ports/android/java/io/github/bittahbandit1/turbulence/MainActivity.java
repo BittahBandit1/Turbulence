@@ -16,7 +16,7 @@ import java.util.*;
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
  static {System.loadLibrary("turbulence");}
  private static Context application;
- private static native void nativeStart(Surface surface,String game,String user,String sys,float scale,String driverLib);
+ private static native void nativeStart(Surface surface,String game,String user,String sys,String module,float scale,String driverLib);
  private static native void nativeSetDriverDirectories(String root,String libraries);
  private static native boolean nativeSupportsCustomDriver();
  private static native void nativePromptStyle(int style);
@@ -36,6 +36,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
  private boolean playing=false,busy=false,alive=true,autoPlay=false;
  private TextView status,loading;
  private File library,user,sys;
+ // Builder APK: generic compiler shipped as assets; the game module is
+ // compiled from the user's disc on first play (GameCompiler).
+ private File compilerRoot,compiledModule;
+ private String compilerId;
+ private GameCompiler compiler;
  private SurfaceView surface;
  private TouchControls touchControls;
  private final double[] touchValues=new double[18];
@@ -67,12 +72,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   pendingDisc=getIntent().getStringExtra("disc");autoPlay=getIntent().getBooleanExtra("autoplay",false);
   home("Preparing runtime files…");busy=true;
   new Thread(()->{try{copyAssets("Sys",sys);applyDeviceDefaults();copyAsset("GFX.ini",new File(getFilesDir(),"GFX.ini"));
+   compilerId=readAsset("compiler-id.txt");
+   if(compilerId!=null){
+    compilerId=compilerId.trim();File compilers=new File(getFilesDir(),"compiler");compilerRoot=new File(compilers,compilerId);
+    if(!new File(compilerRoot,"installed").isFile()){runOnUiThread(()->{if(status!=null)status.setText("Installing the game compiler…");});compilers.mkdirs();GameCompiler.install(getAssets().open("compiler.zip"),compilerRoot);}
+    File[] old=compilers.listFiles();if(old!=null)for(File stale:old)if(!stale.equals(compilerRoot))deleteTree(stale);
+   }
    runOnUiThread(()->{busy=false;home("Choose your Sonic Riders USA revision 0 ISO/CISO.");if(pendingDisc!=null){String disc=pendingDisc;pendingDisc=null;importFile(new File(disc));}else if(autoPlay&&ready())play();});
   }catch(Exception error){runOnUiThread(()->{busy=false;home(error.toString());});}},"Turbulence assets").start();
   handler.post(tick);
  }
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);String disc=intent.getStringExtra("disc");autoPlay=intent.getBooleanExtra("autoplay",false);if(disc!=null)importFile(new File(disc));else if(autoPlay&&ready())play();}
- private boolean ready(){return new File(library,"sys/main.dol").isFile();}
+ private boolean ready(){return new File(library,"sys/main.dol").isFile()&&new File(library,"files/_Main.rel").isFile();}
+ private String readAsset(String name){try(InputStream in=getAssets().open(name)){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[4096];int n;while((n=in.read(b))>=0)out.write(b,0,n);return out.toString("UTF-8");}catch(IOException e){return null;}}
  @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused)immersive();}
  private void immersive(){getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);}
  private void home(String text){
@@ -82,6 +94,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   status=new TextView(this);status.setText(text);status.setTextColor(Color.WHITE);status.setGravity(Gravity.CENTER);status.setPadding(12,20,12,20);view.addView(status);
   Button choose=new Button(this);choose.setText("Choose ISO / CISO");choose.setEnabled(!busy);choose.setOnClickListener(v->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.setType("*/*");intent.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(intent,10);});view.addView(choose);
   Button play=new Button(this);play.setText("Play Sonic Riders");play.setEnabled(ready()&&!busy);play.setOnClickListener(v->play());view.addView(play);
+  if(compiler!=null){Button cancel=new Button(this);cancel.setText("Cancel preparation");cancel.setOnClickListener(v->{compiler.cancel();status.setText("Canceling game preparation…");cancel.setEnabled(false);});view.addView(cancel);}
+  if(compilerId!=null){Button prep=new Button(this);prep.setText("View preparation log");prep.setOnClickListener(v->{try{File f=new File(user,"preparation.log");RandomAccessFile log=new RandomAccessFile(f,"r");long size=log.length();log.seek(Math.max(0,size-60000));byte[] bytes=new byte[(int)Math.min(60000,size)];log.readFully(bytes);log.close();new AlertDialog.Builder(this).setMessage(new String(bytes,"UTF-8")).setPositiveButton("Close",null).show();}catch(Exception e){status.setText("No preparation log yet.");}});view.addView(prep);}
   Button logs=new Button(this);logs.setText("View gameplay log");logs.setOnClickListener(v->{try{File f=new File(user,"gameplay.log");RandomAccessFile log=new RandomAccessFile(f,"r");long size=log.length();log.seek(Math.max(0,size-60000));byte[] bytes=new byte[(int)Math.min(60000,size)];log.readFully(bytes);log.close();new AlertDialog.Builder(this).setMessage(new String(bytes,"UTF-8")).setPositiveButton("Close",null).show();}catch(Exception e){status.setText("No gameplay log yet.");}});view.addView(logs);
   TextView driverStatus=new TextView(this);driverStatus.setTextColor(Color.LTGRAY);driverStatus.setGravity(Gravity.CENTER);driverStatus.setPadding(0,16,0,4);
   boolean customOk=nativeSupportsCustomDriver();String driverName=prefs().getString("driverName","");
@@ -112,6 +126,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   new Thread(()->{try{int count=DiscImporter.extract(source,library);android.util.Log.i("Turbulence","Imported "+count+" game files");if(source.getParentFile().equals(getCacheDir()))source.delete();runOnUiThread(()->{busy=false;home("Imported and verified "+count+" files.");if(autoPlay)play();});}catch(Exception e){android.util.Log.e("Turbulence","Import failed",e);runOnUiThread(()->{busy=false;home(e.toString());});}},"Turbulence disc importer").start();
  }
  private void play(){
+  if(!ready()||busy||playing)return;
+  if(compilerId==null){compiledModule=null;launchGame();return;}
+  if(compilerRoot==null)return;
+  busy=true;user.mkdirs();
+  compiler=new GameCompiler(compilerRoot,new File(getApplicationInfo().nativeLibraryDir),new File(getFilesDir(),"modules"),new File(user,"preparation.log"),compilerId);
+  GameCompiler task=compiler;home("Preparing the game from your disc…\nThe first time takes a while; keep the app open.");
+  new Thread(()->{try{
+   File module=task.prepare(new File(library,"sys/main.dol"),new File(library,"files/_Main.rel"),message->runOnUiThread(()->{if(alive&&compiler==task&&status!=null)status.setText(message);android.util.Log.i("Turbulence","Prepare: "+message);}));
+   runOnUiThread(()->{if(!alive)return;compiler=null;busy=false;compiledModule=module;launchGame();});
+  }catch(Exception error){android.util.Log.e("Turbulence","Game preparation failed",error);runOnUiThread(()->{if(!alive)return;compiler=null;busy=false;home(String.valueOf(error.getMessage()));});}},"Turbulence game preparation").start();
+ }
+ private void launchGame(){
   if(!ready()||busy||playing)return;playing=true;previousFrames=-1;keys.clear();Arrays.fill(axes,0);
   FrameLayout root=new FrameLayout(this);surface=new SurfaceView(this);surface.getHolder().addCallback(this);root.addView(surface,new FrameLayout.LayoutParams(-1,-1));
   surface.setOnTouchListener((v,event)->{if(!nativeMenuOpen()){revealBar();if(touchControls!=null)touchControls.setVisibility(View.VISIBLE);nativePromptStyle(0);}if(event.getPointerCount()==3&&event.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN){nativeToggleMenu();return true;}if(nativeMenuOpen())nativePointer(event.getX()/v.getWidth(),event.getY()/v.getHeight(),event.getActionMasked()!=MotionEvent.ACTION_UP&&event.getActionMasked()!=MotionEvent.ACTION_CANCEL);return true;});
@@ -138,7 +164,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
    }
   }
  }
- public void surfaceCreated(SurfaceHolder holder){requestSixtyHz(holder.getSurface());nativeStart(holder.getSurface(),library.getAbsolutePath(),user.getAbsolutePath(),sys.getAbsolutePath(),getResources().getDisplayMetrics().density,prefs().getString("driverLib",""));}
+ public void surfaceCreated(SurfaceHolder holder){requestSixtyHz(holder.getSurface());nativeStart(holder.getSurface(),library.getAbsolutePath(),user.getAbsolutePath(),sys.getAbsolutePath(),compiledModule==null?"":compiledModule.getAbsolutePath(),getResources().getDisplayMetrics().density,prefs().getString("driverLib",""));}
 
  // Custom GPU drivers: adrenotools packages (a .zip with meta.json naming the
  // Vulkan library, e.g. Mesa Turnip builds). One driver is installed at a time.
@@ -181,10 +207,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
  }
  public void surfaceChanged(SurfaceHolder holder,int format,int width,int height){nativeResize();}
  public void surfaceDestroyed(SurfaceHolder holder){if(playing)nativeStop();}
- @Override public void onBackPressed(){if(playing)nativeToggleMenu();else super.onBackPressed();}
+ @Override public void onBackPressed(){if(compiler!=null){compiler.cancel();return;}if(playing)nativeToggleMenu();else super.onBackPressed();}
  @Override protected void onPause(){super.onPause();if(playing){if(touchControls!=null)touchControls.release();Arrays.fill(axes,0);keys.clear();sendInput();nativePause(true);}}
  @Override protected void onResume(){super.onResume();immersive();if(playing)nativePause(false);}
- @Override protected void onDestroy(){alive=false;handler.removeCallbacks(tick);if(playing)nativeStop();super.onDestroy();}
+ @Override protected void onDestroy(){alive=false;handler.removeCallbacks(tick);if(compiler!=null)compiler.cancel();if(playing)nativeStop();super.onDestroy();}
  @Override public boolean dispatchKeyEvent(KeyEvent event){
   if(playing&&isGameKey(event.getKeyCode())){reportController(event.getDevice());if(gameBar!=null)gameBar.setVisibility(View.GONE);if(event.getAction()==KeyEvent.ACTION_DOWN)keys.add(event.getKeyCode());else if(event.getAction()==KeyEvent.ACTION_UP)keys.remove(event.getKeyCode());sendInput();return true;}return super.dispatchKeyEvent(event);
  }

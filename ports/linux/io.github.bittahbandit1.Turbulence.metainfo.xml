@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bittahbandit1.Turbulence</id>
+  <name>Turbulence</name>
+  <summary>Import and play Sonic Riders on Linux</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.bittahbandit1">
+    <name>BittahBandit1</name>
+  </developer>
+  <description>
+    <p>Turbulence builds and runs Sonic Riders from a USA revision 0 GameCube disc image.
+    Select your disc image in the launcher. Turbulence saves the resulting build locally for subsequent launches.</p>
+  </description>
+  <launchable type="desktop-id">io.github.bittahbandit1.Turbulence.desktop</launchable>
+  <url type="homepage">https://github.com/BittahBandit1/Turbulence</url>
+  <url type="bugtracker">https://github.com/BittahBandit1/Turbulence/issues</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-cartoon">mild</content_attribute>
+  </content_rating>
+</component>

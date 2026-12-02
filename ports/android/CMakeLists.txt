@@ -6,7 +6,14 @@ endif()
 set(TURBULENCE_ANDROID ON CACHE BOOL "Turbulence native Android host" FORCE)
 set(TURBULENCE_OPTIONS_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../src" CACHE PATH "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(MODERNGEKKO_ENABLE_DYNAMIC_MODULES OFF CACHE BOOL "" FORCE)
+# Builder APK (TURBULENCE_ANDROID_BUILDER=ON): no game code in the APK; the
+# module is compiled from the user's disc on the device and loaded with dlopen.
+option(TURBULENCE_ANDROID_BUILDER "Ship the generic runtime and compile the game on the device" OFF)
+if(TURBULENCE_ANDROID_BUILDER)
+ set(MODERNGEKKO_ENABLE_DYNAMIC_MODULES ON CACHE BOOL "" FORCE)
+else()
+ set(MODERNGEKKO_ENABLE_DYNAMIC_MODULES OFF CACHE BOOL "" FORCE)
+endif()
 set(ENABLE_VULKAN ON CACHE BOOL "" FORCE)
 set(ENABLE_SDL OFF CACHE BOOL "" FORCE)
 set(USE_SYSTEM_LIBS OFF CACHE STRING "" FORCE)
@@ -23,6 +30,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../lib/ModernGekko" moderngekko
 target_link_libraries(androidcommon PRIVATE common fmt::fmt)
 # NDK r27 ships stop_token/jthread in its experimental C++20 library.
 target_compile_definitions(moderngekko PRIVATE _LIBCPP_ENABLE_EXPERIMENTAL)
+if(NOT TURBULENCE_ANDROID_BUILDER)
 set(GAME_ID GXEE8P CACHE STRING "" FORCE)
 set(GENERATED_DIR "${TURBULENCE_ANDROID_GENERATED_DIR}" CACHE PATH "" FORCE)
 set(REL_GENERATED_DIR "${TURBULENCE_ANDROID_REL_GENERATED_DIR}" CACHE PATH "" FORCE)
@@ -31,6 +39,7 @@ set(REL_GENERATED_DIR "${TURBULENCE_ANDROID_REL_GENERATED_DIR}" CACHE PATH "" FO
 # desktop module does); without it they were ~45% of the CPU thread.
 set(RECOMPCORE_MODULE_ENABLE_IPO ON CACHE BOOL "" FORCE)
 add_subdirectory("${DOLPHIN}/module-template" game-module)
+endif()
 add_library(turbulence SHARED GameplayBridge.cpp AAudioStream.cpp
  "${CMAKE_CURRENT_SOURCE_DIR}/../../lib/ModernGekko/tools/dol_patch.cpp"
 )
@@ -39,7 +48,12 @@ target_compile_definitions(turbulence PRIVATE _LIBCPP_ENABLE_EXPERIMENTAL TURBUL
 target_include_directories(turbulence PRIVATE "${DOLPHIN}/Externals/Vulkan-Headers/include"
  "${DOLPHIN}/Externals/VulkanMemoryAllocator/include" "${CMAKE_CURRENT_SOURCE_DIR}/../../src"
  "${CMAKE_CURRENT_SOURCE_DIR}/../../lib/ModernGekko/tools" "${DOLPHIN}/Source/Core" "${DOLPHIN}/Source/Android")
-target_link_libraries(turbulence PRIVATE ModernGekko::Runtime core imgui gGXEE8P_recomp aaudio android log c++experimental videovulkan)
+target_link_libraries(turbulence PRIVATE ModernGekko::Runtime core imgui aaudio android log c++experimental videovulkan)
+if(TURBULENCE_ANDROID_BUILDER)
+ target_compile_definitions(turbulence PRIVATE TURBULENCE_ANDROID_BUILDER=1)
+else()
+ target_link_libraries(turbulence PRIVATE gGXEE8P_recomp)
+endif()
 target_compile_definitions(turbulence PRIVATE HAS_VULKAN)
 
 # Support devices with 16 KiB host pages as well as older 4 KiB devices.

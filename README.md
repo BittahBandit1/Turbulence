@@ -41,7 +41,7 @@ are kept as patches in `patches/` rather than forks.
 | macOS (Apple Silicon, Metal) | Primary target; full speed |
 | Windows x64 | Native build (VS 2022 clang-cl) |
 | Linux (desktop preview) | aarch64 and x86_64 |
-| Android (ARM64) | APK with touch + controller input |
+| Android (ARM64) | Builder APK: recompiles your disc on the device; touch + controller input |
 | iOS (ARM64) | IPA, requires personal signing |
 
 See [`ports/README.md`](ports/README.md) for the mobile, Windows, and Linux
@@ -63,10 +63,10 @@ Xcode command line tools are also required (AppleClang 14.0.3+).
 
 ### Linux
 
-For the desktop preview, extract the archive and run `./Turbulence`. The
-launcher imports a Sonic Riders USA revision 0 disc image and compiles it on
-your PC. See [Linux launcher setup](ports/README.md#linux-launcher) for
-runtime and first-build dependencies.
+Open the Flatpak bundle for your architecture in your software center and
+install it. Then open Turbulence from your applications menu and choose a
+Sonic Riders USA revision 0 disc image. The launcher builds the game on
+your PC using the Flatpak runtime. See [Linux launcher setup](ports/README.md#linux-launcher).
 
 For a source build on Ubuntu or Debian:
 

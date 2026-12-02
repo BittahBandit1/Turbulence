@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# Package a portable Linux launcher. No disc image or generated module is needed.
+# Build the desktop preview as a Flatpak by default. Use --portable for the native tarball.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ "${1:-}" != --portable ]; then
+  exec bash scripts/flatpak.sh "$@"
+fi
+shift
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: scripts/build-linux-launcher.sh [x86_64|aarch64|--portable]' >&2
+  exit 2
+fi
+
 arch=$(uname -m)
 case "$arch" in
   x86_64|aarch64) ;;
@@ -18,29 +27,15 @@ mkdir -p "$build" "$output"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 package=$stage/Turbulence
-mkdir -p "$package/toolchain/Source/Core/Core/PowerPC" "$package/toolchain/GXRuntime/src"
-dolphin=lib/ModernGekko/vendor/dolphin
 
 cmake -S lib/ModernGekko -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_TESTING=OFF -DUSE_SYSTEM_LIBS=OFF -DDOLRECOMP_ENABLE_LLVM=OFF \
   "-DTURBULENCE_OPTIONS_SOURCE_DIR=$PWD/src"
 cmake --build "$build" --target moderngekko-run dolrecomp --parallel "${JOBS:-4}"
 
-install -m755 ports/linux/launch.sh "$package/Turbulence"
-install -m755 "$build/moderngekko-run" "$build/vendor/dolphin/DolRecomp/dolrecomp" "$package/"
-cp -R "$build/Sys" "$package/Sys"
-cp -R "$dolphin/module-template" "$package/toolchain/module-template"
-cp -R "$dolphin/GXRuntime/include" "$package/toolchain/GXRuntime/include"
-cp -R "$dolphin/GXRuntime/src/core" "$package/toolchain/GXRuntime/src/core"
-cp -R "$dolphin/Source/Core/Core/PowerPC/StaticRecomp" "$package/toolchain/Source/Core/Core/PowerPC/"
-cp ports/linux/launcher.py ports/linux/README.txt ports/desktop/setup-game.py \
-  ports/extract-sonic-riders.py config/GCPadNew.ini LICENSE "$package/"
-find "$package" -name .DS_Store -type f -delete
-(
-  cd "$package"
-  find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1
-) > "$stage/build-id.txt"
-mv "$stage/build-id.txt" "$package/"
+bash ports/linux/stage-launcher.sh "$build" "$package" lib/ModernGekko/vendor/dolphin \
+  ports/linux ports/linux/README.txt ports/desktop/setup-game.py \
+  ports/extract-sonic-riders.py config/GCPadNew.ini LICENSE
 
 archive=Turbulence-Linux-$arch-Preview.tar.gz
 tar -C "$stage" -czf "$stage/$archive" Turbulence
