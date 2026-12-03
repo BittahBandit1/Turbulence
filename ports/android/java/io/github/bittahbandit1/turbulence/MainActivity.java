@@ -64,14 +64,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   super.onCreate(saved);application=getApplicationContext();getExternalFilesDir(null);
   setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-  immersive();library=new File(getFilesDir(),"GXEE8P");user=new File(getFilesDir(),"user");sys=new File(getFilesDir(),"Sys");
+  immersive();File data=FilesProvider.base(this);library=new File(data,"Game");user=new File(data,"User");sys=new File(getFilesDir(),"Sys");
   setUpDrivers();
   if(getIntent().getBooleanExtra("systemdriver",false))uninstallDriver();
   String driverPath=getIntent().getStringExtra("driver");
   if(driverPath!=null){try(InputStream in=new FileInputStream(driverPath)){String result=installDriver(in);android.util.Log.i("Turbulence","Driver install from "+driverPath+": "+result);}catch(Exception e){android.util.Log.e("Turbulence","Driver install failed",e);}}
   pendingDisc=getIntent().getStringExtra("disc");autoPlay=getIntent().getBooleanExtra("autoplay",false);
   home("Preparing runtime files…");busy=true;
-  new Thread(()->{try{copyAssets("Sys",sys);applyDeviceDefaults();copyAsset("GFX.ini",new File(getFilesDir(),"GFX.ini"));
+  new Thread(()->{try{migrate(new File(getFilesDir(),"GXEE8P"),library);migrate(new File(getFilesDir(),"user"),user);copyAssets("Sys",sys);applyDeviceDefaults();copyAsset("GFX.ini",new File(getFilesDir(),"GFX.ini"));
    compilerId=readAsset("compiler-id.txt");
    if(compilerId!=null){
     compilerId=compilerId.trim();File compilers=new File(getFilesDir(),"compiler");compilerRoot=new File(compilers,compilerId);
@@ -97,6 +97,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   if(compiler!=null){Button cancel=new Button(this);cancel.setText("Cancel preparation");cancel.setOnClickListener(v->{compiler.cancel();status.setText("Canceling game preparation…");cancel.setEnabled(false);});view.addView(cancel);}
   if(compilerId!=null){Button prep=new Button(this);prep.setText("View preparation log");prep.setOnClickListener(v->{try{File f=new File(user,"preparation.log");RandomAccessFile log=new RandomAccessFile(f,"r");long size=log.length();log.seek(Math.max(0,size-60000));byte[] bytes=new byte[(int)Math.min(60000,size)];log.readFully(bytes);log.close();new AlertDialog.Builder(this).setMessage(new String(bytes,"UTF-8")).setPositiveButton("Close",null).show();}catch(Exception e){status.setText("No preparation log yet.");}});view.addView(prep);}
   Button logs=new Button(this);logs.setText("View gameplay log");logs.setOnClickListener(v->{try{File f=new File(user,"gameplay.log");RandomAccessFile log=new RandomAccessFile(f,"r");long size=log.length();log.seek(Math.max(0,size-60000));byte[] bytes=new byte[(int)Math.min(60000,size)];log.readFully(bytes);log.close();new AlertDialog.Builder(this).setMessage(new String(bytes,"UTF-8")).setPositiveButton("Close",null).show();}catch(Exception e){status.setText("No gameplay log yet.");}});view.addView(logs);
+  Button browse=new Button(this);browse.setText("Browse game files");browse.setOnClickListener(v->browseFiles());view.addView(browse);
   TextView driverStatus=new TextView(this);driverStatus.setTextColor(Color.LTGRAY);driverStatus.setGravity(Gravity.CENTER);driverStatus.setPadding(0,16,0,4);
   boolean customOk=nativeSupportsCustomDriver();String driverName=prefs().getString("driverName","");
   driverStatus.setText(!customOk?"GPU driver: system (custom drivers need a Qualcomm Adreno GPU)":driverName.isEmpty()?"GPU driver: system":"GPU driver: "+driverName);view.addView(driverStatus);
@@ -106,6 +107,28 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   view.addView(driverRow);
   TextView hint=new TextView(this);hint.setText("Use a controller or the on-screen controls.\nThree-finger tap opens options.");hint.setTextColor(Color.LTGRAY);hint.setGravity(Gravity.CENTER);hint.setPadding(0,12,0,0);view.addView(hint);
   setContentView(view);immersive();
+ }
+ // Game files and the user folder used to live in internal storage, where only
+ // the app could see them. Move them to the shared app folder (Android/data).
+ private void migrate(File from,File to){
+  if(!from.exists())return;
+  runOnUiThread(()->{if(status!=null)status.setText("Moving your files to Android/data…");});
+  try{to.getParentFile().mkdirs();if(to.exists()||!from.renameTo(to))moveTree(from,to);android.util.Log.i("Turbulence","Moved "+from+" to "+to);}
+  catch(IOException e){android.util.Log.e("Turbulence","Could not move "+from,e);}
+ }
+ private static void moveTree(File from,File to)throws IOException{
+  if(from.isDirectory()){to.mkdirs();File[] children=from.listFiles();if(children!=null)for(File child:children)moveTree(child,new File(to,child.getName()));from.delete();}
+  else{if(!to.exists()&&!from.renameTo(to))java.nio.file.Files.copy(from.toPath(),to.toPath());from.delete();}
+ }
+ private void browseFiles(){
+  Uri root=DocumentsContract.buildRootUri(FilesProvider.AUTHORITY,FilesProvider.ROOT);
+  for(String pkg:new String[]{null,"com.google.android.documentsui","com.android.documentsui"}){
+   Intent intent=new Intent(Intent.ACTION_VIEW);intent.setDataAndType(root,DocumentsContract.Root.MIME_TYPE_ITEM);
+   intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+   if(pkg!=null)intent.setPackage(pkg);
+   try{startActivity(intent);return;}catch(Exception ignored){}
+  }
+  status.setText("Open the Files app and choose Turbulence from its menu.\nOr connect over USB: Android/data/"+getPackageName()+"/files");
  }
  private void applyDeviceDefaults() throws IOException {
   if ("motorola".equalsIgnoreCase(Build.MANUFACTURER) && "avatrn".equals(Build.DEVICE)) {

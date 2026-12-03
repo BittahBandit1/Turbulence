@@ -11,7 +11,7 @@ Android builder works.
 
 1. Install the APK (Android 8.0+, ARM64, Vulkan).
 2. Choose your Sonic Riders USA (revision 0, `GXEE8P`) ISO or CISO. The disc is
-   verified and its files are copied into the app's private storage.
+   verified and its files are copied into the app's folder (see *Where files go*).
 3. Press **Play**. The first time, the app recompiles `main.dol` and `_Main.rel`
    on the phone, compiles the runtime glue and links a private game module.
    **Keep the app open with the screen on** while it prepares: Android moves
@@ -22,8 +22,25 @@ Android builder works.
 4. Later launches reuse the module. Updating the APK to a version with a new
    toolchain, or importing a different disc, recompiles once.
 
-The compiled module and imported files stay in app-private storage. Do not
-share them: they are derived from your disc.
+## Where files go
+
+Your files are in the app's shared folder,
+`Android/data/io.github.bittahbandit1.turbulence/files/`:
+
+| Folder | Contents |
+|---|---|
+| `Game/` | Files imported from your disc (`sys/main.dol`, `files/_Main.rel`, …) |
+| `User/` | Saves, `Config/` (graphics, controls), `gameplay.log`, `preparation.log` |
+
+Open it with **Browse game files** on the home screen, or pick **Turbulence**
+in the system Files app's menu; on Android 11 and newer most third-party file
+managers can't open `Android/data`, but the Files app and a PC over USB can.
+Replacing `Game/sys/main.dol` or `Game/files/_Main.rel` makes the next Play
+recompile.
+
+The compiler and the compiled module stay in app-private storage because
+Android only runs code from there. Uninstalling the app deletes both folders.
+None of these files may be shared: they are derived from your disc.
 
 ## What runs on the device
 
