@@ -17,6 +17,8 @@ Android builder works.
    **Keep the app open with the screen on** while it prepares: Android moves
    apps behind the lock screen onto the slow cores. *Cancel preparation* or Back
    stops it; the preparation log is available from the home screen.
+   On a Motorola Edge 2024 (Snapdragon 7s Gen 2) the first preparation takes
+   about 19 minutes (main.dol ~5.5, _Main.rel ~13.5, glue and link seconds).
 4. Later launches reuse the module. Updating the APK to a version with a new
    toolchain, or importing a different disc, recompiles once.
 
@@ -51,3 +53,13 @@ Output: `build/release/Turbulence-Android-arm64.apk`. The script refuses to
 package if `libturbulence.so` contains a recompiled game module. Without
 `--builder`, `scripts/android.py` still makes the personal developer APK with
 this Mac's generated module linked in; never distribute that one.
+
+## Validation (December 2, 2026)
+
+Motorola Edge 2024, Android with SELinux enforcing, 1x internal resolution:
+the APK compiled the module from the user's own disc in 19.2 minutes with the
+screen on, and the module loaded through the runtime's dynamic module path.
+Two attract-mode demo races measured with SurfaceFlinger presentation
+timestamps had 3,757 of 3,761 and 3,805 of 3,808 frames on time (59.8–60.1
+FPS in every 5-second window). A build behind the lock screen ran on the
+efficiency cores and took 58 minutes.
